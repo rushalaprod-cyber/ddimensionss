@@ -4,6 +4,15 @@ on:
   push:
   workflow_dispatch:
 
+# les installeurs sont publies dans une pre-release "build-<branche>" (le quota d'artefacts
+# Actions du compte est plein ; les releases n'y comptent pas)
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  RELEASE_TAG: build-${{ github.ref_name }}
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -26,10 +35,12 @@ jobs:
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Q "/DBuildDir=$env:GITHUB_WORKSPACE\build\ddimensionss_artefacts\Release" "/DAppVersion=$ver" packaging\windows\ddimensionss.iss
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ddimensionss-windows
-          path: packaging/windows/output/*.exe
+      - name: Publication (pre-release)
+        shell: bash
+        run: |
+          TAG="${RELEASE_TAG//\//-}"
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "ddimensionss : dernier build ($GITHUB_REF_NAME)" --notes "Installeurs du dernier push sur $GITHUB_REF_NAME." || true
+          gh release upload "$TAG" packaging/windows/output/*.exe --clobber
 
   macos:
     # comme ravenn : machines Intel (les arm64 de GitHub sont souvent saturees) ; binaire universel quand meme
@@ -49,13 +60,14 @@ jobs:
       - name: Package
         run: packaging/macos/package.sh build/ddimensionss_artefacts/Release dist
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ddimensionss-macos
-          path: dist/*
-
       - name: Validation Audio Unit (auval)
         run: |
           sudo installer -pkg dist/ddimensionss-*-macos.pkg -target /
           killall -9 AudioComponentRegistrar || true
           auval -v aufx Ddms Ddmn
+
+      - name: Publication (pre-release)
+        run: |
+          TAG="${RELEASE_TAG//\//-}"
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "ddimensionss : dernier build ($GITHUB_REF_NAME)" --notes "Installeurs du dernier push sur $GITHUB_REF_NAME." || true
+          gh release upload "$TAG" dist/* --clobber
