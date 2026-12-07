@@ -90,6 +90,10 @@ if(DDIM_TESTS)
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
     if(MSVC)
         target_compile_options(ddimensionssTest PRIVATE /utf-8)
+        # Le test crée ~40 processeurs (~80 Ko chacun) comme variables locales de main ;
+        # MSVC les place tous dans la même pile (1 Mo par défaut) -> dépassement de pile
+        # (0xC00000FD) avant même le premier affichage. 8 Mo comme sous macOS / Linux.
+        target_link_options(ddimensionssTest PRIVATE /STACK:8388608)
     endif()
     target_link_libraries(ddimensionssTest PRIVATE
         ddimensionssAssets eco_skin
