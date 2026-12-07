@@ -53,6 +53,8 @@ namespace venom
         void drawButtonText (juce::Graphics&, juce::TextButton&, bool over, bool down) override;
         juce::Font getTextButtonFont (juce::TextButton&, int h) override { return font ((float) h * 0.5f, 0.06f); }
         juce::Font getLabelFont (juce::Label& l) override { return font (l.getFont().getHeight(), 0.04f); }
+        juce::Font getComboBoxFont (juce::ComboBox& b) override { return font ((float) b.getHeight() * 0.5f, 0.05f); }
+        juce::Font getPopupMenuFont() override { return font (15.f, 0.05f); }
         juce::Label* createSliderTextBox (juce::Slider&) override;
     };
 

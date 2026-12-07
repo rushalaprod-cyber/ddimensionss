@@ -8,7 +8,7 @@ Design : style VENOM de ravenn (`Source/ui/Venom.*`), police Aldine fournie par 
 
 ## État
 
-Phase 1 (squelette) : le son passe sans modification (gain d'entrée, mix, gain de sortie). Le moteur granulaire arrive en phase 2. Feuille de route : https://claude.ai/artifact/X1ymhz9qFm6m9VaHkUbLWm
+Phase 2 : moteur granulaire (buffer circulaire de 8 s, 128 grains, fenêtres Hann / gaussienne / Hamming / Blackman / rectangulaire, size, density, position, spray, jitter, pitch). Trois pages : easy, advanced, experimental. La vue centrale montre les grains réellement joués (position, transposition, taille). Feuille de route : https://claude.ai/artifact/X1ymhz9qFm6m9VaHkUbLWm
 
 ## Compiler
 

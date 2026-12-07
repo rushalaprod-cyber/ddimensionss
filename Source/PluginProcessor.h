@@ -1,9 +1,10 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
+#include "dsp/GrainEngine.h"
 
-// ddimensionss, phase 1 : squelette. Le signal passe tel quel (gain d'entree, mix, gain de sortie).
-// Le moteur granulaire arrive en phase 2 : le wet est pour l'instant une copie du dry.
+// ddimensionss : entree -> moteur granulaire (wet) -> mix avec le dry -> sortie.
+// Phase 2 : grains (size, density, position, spray, jitter, pitch, fenetre).
 class DdimProcessor : public juce::AudioProcessor
 {
 public:
@@ -40,11 +41,21 @@ public:
     // page de l'interface (easy / advanced / experimental), sauvee avec l'etat
     std::atomic<int> uiPage { 0 };
 
+    ddim::GrainEngine engine;   // lecture seule cote interface (evenements, nombre de grains)
+
 private:
     juce::SmoothedValue<float> inGain, outGain, mix;
     std::atomic<float>* pIn = nullptr;
     std::atomic<float>* pOut = nullptr;
     std::atomic<float>* pMix = nullptr;
+    std::atomic<float>* pSize = nullptr;
+    std::atomic<float>* pDensity = nullptr;
+    std::atomic<float>* pPosition = nullptr;
+    std::atomic<float>* pSpray = nullptr;
+    std::atomic<float>* pJitter = nullptr;
+    std::atomic<float>* pPitch = nullptr;
+    std::atomic<float>* pWindow = nullptr;
+    juce::AudioBuffer<float> wet;   // alloue dans prepareToPlay
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DdimProcessor)
 };

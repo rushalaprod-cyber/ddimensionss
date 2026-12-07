@@ -124,6 +124,11 @@ LookAndFeel::LookAndFeel()
     setColour (juce::TextButton::textColourOnId, text);
     setColour (juce::PopupMenu::backgroundColourId, panel);
     setColour (juce::PopupMenu::textColourId, text);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, edge);
+    setColour (juce::ComboBox::backgroundColourId, panel);
+    setColour (juce::ComboBox::outlineColourId, edge);
+    setColour (juce::ComboBox::textColourId, text);
+    setColour (juce::ComboBox::arrowColourId, dim);
 }
 
 void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider& s)

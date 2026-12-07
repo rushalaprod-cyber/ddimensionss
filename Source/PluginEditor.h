@@ -3,6 +3,7 @@
 #include <eco_skin/eco_skin.h>
 #include "PluginProcessor.h"
 #include "ui/Venom.h"
+#include "ui/GrainView.h"
 
 // Interface ddimensionss, style VENOM. Trois niveaux : easy / advanced / experimental.
 // Phase 1 : cadre, en-tete, pages et boutons d'entree / mix / sortie. La zone centrale
@@ -27,6 +28,14 @@ private:
 
     juce::TextButton pageButtons[3];
     venom::Knob inputKnob, mixKnob, outputKnob;
+    GrainView grainView;
+
+    // controles du moteur, et premiere page ou ils apparaissent (0 easy, 1 advanced, 2 experimental)
+    struct PageControl { std::unique_ptr<juce::Component> comp; int firstPage; juce::String paramId; };
+    std::vector<PageControl> controls;
+    juce::ComboBox windowBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> windowAttachment;
+    juce::Rectangle<int> controlsArea;
     juce::Rectangle<int> centreArea, footerArea;
     juce::Colour bgTint { venom::bg }, textColour { venom::text };
 

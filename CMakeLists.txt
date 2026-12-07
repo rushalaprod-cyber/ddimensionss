@@ -51,7 +51,8 @@ juce_add_binary_data(ddimensionssAssets SOURCES assets/aldine.otf)
 set(DDIM_SOURCES
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/ui/Venom.cpp)
+    Source/ui/Venom.cpp
+    Source/dsp/GrainEngine.cpp)
 
 target_sources(ddimensionss PRIVATE ${DDIM_SOURCES})
 
@@ -82,7 +83,7 @@ if(DDIM_TESTS)
     target_sources(ddimensionssTest PRIVATE Tests/DspTest.cpp ${DDIM_SOURCES})
     target_compile_definitions(ddimensionssTest PRIVATE
         JucePlugin_Name="ddimensionss" JucePlugin_VersionString="${PROJECT_VERSION}"
-        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
     if(MSVC)
         target_compile_options(ddimensionssTest PRIVATE /utf-8)
     endif()
