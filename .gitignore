@@ -1,0 +1,3 @@
+external/
+build*/
+.DS_Store

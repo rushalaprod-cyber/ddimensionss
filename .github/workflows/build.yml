@@ -1,0 +1,61 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --target ddimensionss_VST3 ddimensionss_Standalone ddimensionssTest --parallel
+
+      - name: Tests
+        run: build\ddimensionssTest_artefacts\Release\ddimensionssTest.exe
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(ddimensionss VERSION ([0-9.]+)\)').Matches[0].Groups[1].Value
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Q "/DBuildDir=$env:GITHUB_WORKSPACE\build\ddimensionss_artefacts\Release" "/DAppVersion=$ver" packaging\windows\ddimensionss.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ddimensionss-windows
+          path: packaging/windows/output/*.exe
+
+  macos:
+    # comme ravenn : machines Intel (les arm64 de GitHub sont souvent saturees) ; binaire universel quand meme
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure
+        run: cmake -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --target ddimensionss_VST3 ddimensionss_AU ddimensionss_Standalone ddimensionssTest --parallel 4
+
+      - name: Tests
+        run: build/ddimensionssTest_artefacts/Release/ddimensionssTest
+
+      - name: Package
+        run: packaging/macos/package.sh build/ddimensionss_artefacts/Release dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ddimensionss-macos
+          path: dist/*
+
+      - name: Validation Audio Unit (auval)
+        run: |
+          sudo installer -pkg dist/ddimensionss-*-macos.pkg -target /
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx Ddms Ddmn
