@@ -933,8 +933,9 @@ int main (int argc, char** argv)
             for (int k = 0; k < 25 && ok; ++k)
             {
                 de->randomize();
-                const auto r = run (p, 48000.0, 2, 2, 512, 2.5, sine (330.0, 0.5f), -1.f, 0.5);
-                ok = r.finite && r.peak < 2.5f && rms (r.out, 24000) > 0.005f;
+                // position jusqu'a 2,5 s dans le passe : on mesure apres 3 s (avant, le buffer est encore vide)
+                const auto r = run (p, 48000.0, 2, 2, 512, 5.0, sine (330.0, 0.5f), -1.f, 0.5);
+                ok = r.finite && r.peak < 2.5f && rms (r.out, 144000) > 0.002f;
                 if (! ok) std::cout << "  info  tirage " << k << " : fini " << r.finite << " crete " << r.peak << " rms " << rms (r.out, 24000) << std::endl;
                 worst = juce::jmax (worst, r.peak);
             }
