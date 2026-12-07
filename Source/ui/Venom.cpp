@@ -139,7 +139,7 @@ void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int 
     const auto& props = s.getProperties();
     const float zero = props.contains ("zero") ? (float) props["zero"] : 0.f;
     const float glow = s.isMouseButtonDown() ? 1.f : (s.isMouseOverOrDragging() ? 0.5f : 0.f);
-    drawKnob (g, b, pos, zero, a0, a1, accentColour, glow, s.isMouseOverOrDragging() ? 1.03f : 1.f);
+    drawKnob (g, b, pos, zero, a0, a1, accentColour, glow);   // charte ravenn : pas de zoom au survol
 }
 
 void LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool)
