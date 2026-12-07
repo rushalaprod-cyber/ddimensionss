@@ -26,7 +26,10 @@ jobs:
         run: cmake --build build --config Release --target ddimensionss_VST3 ddimensionss_Standalone ddimensionssTest --parallel
 
       - name: Tests
-        run: build\ddimensionssTest_artefacts\Release\ddimensionssTest.exe
+        run: |
+          build\ddimensionssTest_artefacts\Release\ddimensionssTest.exe | Out-Host
+          Write-Host "code de sortie : $LASTEXITCODE"
+          exit $LASTEXITCODE
 
       - name: Installer
         shell: pwsh

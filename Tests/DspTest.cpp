@@ -114,6 +114,8 @@ float rms (const std::vector<float>& x, size_t from)
 
 int main (int argc, char** argv)
 {
+    std::cout.setf (std::ios::unitbuf);   // sortie immediate (journal CI complet meme en cas d'arret brutal)
+    std::cout << "demarrage" << std::endl;
     juce::ScopedJuceInitialiser_GUI juceInit;
     std::cout << "ddimensionss " << JucePlugin_VersionString << " : tests" << std::endl;
 
