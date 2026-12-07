@@ -4,12 +4,16 @@
 #include <atomic>
 #include <cmath>
 
-// Moteur granulaire de ddimensionss (phase 2).
+// Moteur granulaire de ddimensionss.
 //
-// Principe : l'entree est ecrite en continu dans un buffer circulaire stereo. Un ordonnanceur
-// fait naitre des grains (DENSITY grains / s, avec JITTER sur l'instant de naissance). Chaque grain
-// relit un fragment de SIZE ms, pris POSITION ms derriere la tete d'ecriture (+/- SPRAY), a la vitesse
-// 2^(PITCH/12), multiplie par une fenetre (Hann, Gaussienne, Hamming, Blackman, Rectangulaire).
+// L'entree (plus le retour de feedback) est ecrite en continu dans un buffer circulaire stereo de 8 s.
+// Un ordonnanceur fait naitre des grains (DENSITY grains / s, JITTER sur l'instant de naissance).
+// Chaque grain relit SIZE ms pris POSITION ms derriere la tete d'ecriture (+/- SPRAY), a la vitesse
+// 2^(PITCH/12) (+/- PITCH RANDOM), a l'endroit ou a l'envers (REVERSE = probabilite), multiplie par une
+// fenetre, et place dans l'espace stereo (SPREAD = panoramique aleatoire par grain).
+// La somme des grains passe dans deux filtres (LOW CUT, HIGH CUT), est renvoyee dans le buffer
+// (FEEDBACK, borne et sature en douceur), puis elargie ou retrecie (WIDTH, mid/side).
+// FREEZE arrete l'ecriture : les grains continuent de lire la matiere figee.
 //
 // Temps reel : tout est alloue dans prepare(). process() n'alloue rien, ne verrouille rien.
 namespace ddim
@@ -23,27 +27,37 @@ struct GrainParams
     float positionMs = 250.f;    // distance derriere la tete d'ecriture
     float sprayMs = 0.f;         // variation aleatoire de position (+/-)
     float jitter = 0.f;          // 0..1 : instabilite de l'instant de naissance
-    float pitchSemis = 0.f;      // transposition
+    float pitchSemis = 0.f;      // transposition (deja quantifiee selon le mode de paliers)
+    float pitchRandom = 0.f;     // +/- demi-tons aleatoires par grain
+    float reverse = 0.f;         // 0..1 : probabilite qu'un grain soit lu a l'envers
+    float spread = 0.f;          // 0..1 : panoramique aleatoire par grain
+    float width = 1.f;           // 0..2 : largeur stereo du wet (1 = inchange)
+    float feedback = 0.f;        // 0..0.95 : retour du wet dans le buffer
+    float lowCutHz = 20.f;       // passe-haut du wet (20 = inactif)
+    float highCutHz = 20000.f;   // passe-bas du wet (20000 = inactif)
+    bool freeze = false;
     Window window = Window::hann;
 };
 
 // evenement envoye a l'interface (une naissance de grain), sans verrou
 struct GrainEvent
 {
-    float position01 = 0.f;      // 0 = tete d'ecriture, 1 = fond du buffer affichable
-    float pitchSemis = 0.f;
+    float position01 = 0.f;      // 0 = tete d'ecriture, 1 = 4 s derriere
+    float pitchSemis = 0.f;      // transposition reelle du grain
     float sizeMs = 0.f;
     float amp = 0.f;
-    float pan = 0.f;             // -1..1 (phase 4 : spatialisation)
+    float pan = 0.f;             // -1..1, panoramique reel du grain
+    bool reversed = false;
 };
 
 class GrainEngine
 {
 public:
     static constexpr int maxGrains = 128;
-    static constexpr double bufferSeconds = 8.0;     // memoire du buffer circulaire
+    static constexpr double bufferSeconds = 8.0;
     static constexpr float maxPositionMs = 4000.f;
     static constexpr int windowSize = 2048;
+    static constexpr float maxFeedback = 0.95f;
 
     void prepare (double sampleRate, int maxBlock);
     void reset();
@@ -51,23 +65,41 @@ public:
     void process (const float* const* in, int numIn, float* outL, float* outR, int n, const GrainParams&);
 
     int activeGrains() const noexcept { return numActive.load (std::memory_order_relaxed); }
-    double getSampleRate() const noexcept { return sr; }
+    bool isFrozen() const noexcept { return frozenFlag.load (std::memory_order_relaxed); }
 
-    // file d'evenements pour l'interface : ecrite par le thread audio, lue par l'interface
+    // file d'evenements pour l'interface : ecrite par le thread audio, lue par UN lecteur (l'interface)
     static constexpr int eventCapacity = 1024;
     int readEvents (GrainEvent* dest, int maxCount);
 
-    static float windowValue (Window w, float phase01);   // pour les tests et l'affichage
+    static float windowValue (Window w, float phase01);
 
 private:
     struct Grain
     {
         bool active = false;
         double readPos = 0.0;    // index absolu (non replie) dans le buffer
-        double rate = 1.0;
+        double rate = 1.0;       // negatif = lecture a l'envers
         int length = 0, age = 0, fade = 0;
-        float gain = 1.f;
+        float gainL = 1.f, gainR = 1.f;
         const float* window = nullptr;
+    };
+
+    // filtre a variable d'etat (Simper / TPT) : stable meme si la frequence bouge
+    struct Svf
+    {
+        float ic1 = 0.f, ic2 = 0.f;
+        void reset() { ic1 = ic2 = 0.f; }
+        inline void tick (float x, float g, float k, float& lp, float& hp) noexcept
+        {
+            const float a1 = 1.f / (1.f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+            const float v3 = x - ic2;
+            const float v1 = a1 * ic1 + a2 * v3;
+            const float v2 = ic2 + a2 * ic1 + a3 * v3;
+            ic1 = 2.f * v1 - ic1;
+            ic2 = 2.f * v2 - ic2;
+            lp = v2;
+            hp = x - k * v1 - v2;
+        }
     };
 
     void spawn (const GrainParams&);
@@ -77,13 +109,22 @@ private:
     double sr = 48000.0;
     int bufSize = 0, mask = 0;
     juce::AudioBuffer<float> ring;
-    juce::int64 writeCount = 0;          // nombre total d'echantillons ecrits
+    juce::int64 writeCount = 0;          // nombre total d'echantillons ecrits (s'arrete pendant le freeze)
     std::array<Grain, maxGrains> grains {};
     std::array<std::array<float, windowSize + 1>, (size_t) Window::count> tables {};
-    double samplesToNext = 0.0;
+    double phase = 0.0, threshold = 1.0;
     float normGain = 1.f;
     juce::Random rng { 0x0dd1 };
     std::atomic<int> numActive { 0 };
+    std::atomic<bool> frozenFlag { false };
+
+    // chemin wet : filtres, feedback, largeur
+    Svf lowCut[2], highCut[2];
+    float lcHz = 20.f, hcHz = 20000.f;   // frequences lissees (d'un bloc a l'autre)
+    float fbGain = 0.f, fbPrev[2] {}, dcX[2] {}, dcY[2] {}, dcR = 0.999f;
+    float inFade = 1.f, inFadeStep = 0.f;
+    float widthNow = 1.f;
+    bool wasFrozen = false;
 
     juce::AbstractFifo fifo { eventCapacity };
     std::array<GrainEvent, eventCapacity> events {};

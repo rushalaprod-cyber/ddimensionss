@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
 endif()
 
-project(ddimensionss VERSION 0.1.0)
+project(ddimensionss VERSION 0.2.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,7 +51,11 @@ juce_add_binary_data(ddimensionssAssets SOURCES assets/aldine.otf)
 set(DDIM_SOURCES
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/PresetManager.cpp
+    Source/FactoryPresets.cpp
     Source/ui/Venom.cpp
+    Source/ui/Views.cpp
+    Source/ui/PresetBrowser.cpp
     Source/dsp/GrainEngine.cpp)
 
 target_sources(ddimensionss PRIVATE ${DDIM_SOURCES})

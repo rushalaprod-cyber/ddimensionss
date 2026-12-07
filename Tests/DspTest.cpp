@@ -1,6 +1,7 @@
 // Tests hors DAW de ddimensionss. Retour 0 = tout passe, 1 = au moins un echec.
 // Usage : ddimensionssTest [capture.png [page]]
 #include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
 #include <iostream>
 #include <chrono>
 
@@ -157,6 +158,9 @@ int main (int argc, char** argv)
             setParam (p, "pitch", st);
             setParam (p, "size", 80.f);
             setParam (p, "density", 20.f);   // 440 Hz = 22 x 20 : les grains successifs restent en phase
+            setParam (p, "jitter", 0.f);     // grains reguliers, sans eparpillement
+            setParam (p, "spray", 0.f);
+            setParam (p, "spread", 0.f);
             const float dens = p.apvts.getRawParameterValue ("density")->load();
             const bool onComb = std::abs (std::fmod (expected, (double) dens)) < 1.0e-3 || std::abs (std::fmod (expected, (double) dens) - dens) < 1.0e-3;
             if (onComb)
@@ -324,14 +328,357 @@ int main (int argc, char** argv)
         check (! p.checkBusesLayoutSupported (layout (CS::create5point1(), CS::create5point1())), "5.1 refuse");
     }
 
+    // 14. paliers du pitch appliques au son : le resultat doit etre identique, echantillon par echantillon,
+    // a celui de la valeur du palier reglee directement (meme graine aleatoire dans les deux moteurs)
+    {
+        struct C { int mode; float step, raw, expected; };
+        for (auto c : { C { 1, 0.5f, 5.35f, 5.f }, C { 1, 0.5f, -6.6f, -7.f }, C { 2, 0.5f, 7.f, 12.f }, C { 2, 0.5f, -5.f, 0.f },
+                        C { 3, 0.5f, 3.3f, 3.5f }, C { 3, 3.f, 4.4f, 3.f }, C { 0, 0.5f, 5.35f, 5.35f } })
+        {
+            DdimProcessor a, b;
+            for (auto* p : { &a, &b }) { setParam (*p, "mix", 100.f); setParam (*p, "jitter", 70.f); }
+            setParam (a, "pitchMode", (float) c.mode); setParam (a, "pitchStep", c.step); setParam (a, "pitch", c.raw);
+            setParam (b, "pitchMode", 0.f); setParam (b, "pitch", c.expected);
+            const auto ra = run (a, 48000.0, 2, 2, 512, 1.5, sine (330.0));
+            const auto rb = run (b, 48000.0, 2, 2, 512, 1.5, sine (330.0));
+            float diff = 0.f;
+            for (size_t i = 0; i < ra.out.size(); ++i) diff = juce::jmax (diff, std::abs (ra.out[i] - rb.out[i]));
+            const char* modes[] = { "continu", "demi-ton", "octave", "pas libre" };
+            check (std::abs (a.effectivePitch() - c.expected) < 1.0e-4f && diff < 1.0e-6f && rms (ra.out, 24000) > 0.02f,
+                   juce::String ("paliers ") + modes[c.mode] + " : " + juce::String (c.raw, 2) + " joue " + ddim::pitchText (a.effectivePitch())
+                       + " (attendu " + ddim::pitchText (c.expected) + "), ecart au son de reference " + juce::String (diff, 7));
+            const auto txt = a.apvts.getParameter ("pitch")->getCurrentValueAsText();
+            check (txt == ddim::pitchText (c.expected), "texte du parametre pitch : " + txt);
+        }
+        check (ddim::intervalName (7.f) == "quinte" && ddim::intervalName (12.f) == "octave" && ddim::intervalName (-5.f) == "quarte"
+                   && ddim::intervalName (19.f) == "octave + quinte" && ddim::intervalName (24.f) == "2 octaves" && ddim::intervalName (0.5f).isEmpty(),
+               "noms des intervalles (quinte, octave, quarte, octave + quinte, 2 octaves)");
+        check (ddim::quantizePitch (23.9f, 3, 5.f) == 20.f && ddim::quantizePitch (-24.f, 2, 0.f) == -24.f, "paliers bornes a +/- 24 demi-tons");
+    }
+
+    // 15. freeze : la matiere figee continue de jouer sans entree ; au relachement, le son s'eteint
+    {
+        DdimProcessor p;
+        setParam (p, "mix", 100.f);
+        setParam (p, "position", 300.f);
+        p.setPlayConfigDetails (2, 2, 48000.0, 512);
+        p.prepareToPlay (48000.0, 512);
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        long t = 0;
+        auto block = [&] (bool sound) -> float
+        {
+            float e = 0.f;
+            for (int i = 0; i < 512; ++i, ++t)
+            {
+                const float x = sound ? 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (double) t / 48000.0) : 0.f;
+                buf.setSample (0, i, x); buf.setSample (1, i, x);
+            }
+            p.processBlock (buf, midi);
+            for (int i = 0; i < 512; ++i) e += buf.getSample (0, i) * buf.getSample (0, i);
+            return std::sqrt (e / 512.f);
+        };
+        for (int b = 0; b < 94; ++b) block (true);                  // 1 s de son
+        setParam (p, "freeze", 1.f);
+        float frozen = 0.f, minFrozen = 1.f;
+        for (int b = 0; b < 470; ++b) { const float e = block (false); if (b > 94) { frozen += e; minFrozen = juce::jmin (minFrozen, e); } }   // 5 s de silence
+        setParam (p, "freeze", 0.f);
+        float after = 0.f;
+        for (int b = 0; b < 470; ++b) { const float e = block (false); if (b > 400) after = juce::jmax (after, e); }
+        check (minFrozen > 0.02f && after < 1.0e-4f, "freeze : le son tient 5 s sans entree (rms min " + juce::String (minFrozen, 3)
+                                                      + "), puis s'eteint au relachement (" + juce::String (after, 6) + ")");
+    }
+
+    // 16. feedback au maximum : reste fini, borne, et ne s'emballe pas (la queue ne grossit pas)
+    for (float pitch : { 0.f, 12.f, -12.f })
+    {
+        DdimProcessor p;
+        setParam (p, "mix", 100.f); setParam (p, "feedback", 95.f); setParam (p, "pitch", pitch);
+        setParam (p, "density", 100.f); setParam (p, "size", 300.f); setParam (p, "input", 12.f);
+        const auto r = run (p, 48000.0, 2, 2, 512, 12.0, [] (long t, double sr) { return t < (long) (3 * sr) ? 0.9f * (float) std::sin (0.05 * (double) t) : 0.f; });
+        float early = 0.f, late = 0.f;
+        for (size_t i = 0; i < r.out.size(); ++i)
+        {
+            if (i < (size_t) (6 * 48000)) early = juce::jmax (early, std::abs (r.out[i]));
+            else if (i >= (size_t) (9 * 48000)) late = juce::jmax (late, std::abs (r.out[i]));
+        }
+        const float inPeak = 0.9f * 3.98f;   // +12 dB
+        check (r.finite && r.peak < 2.5f * inPeak && late <= early,
+               "feedback 95 %, pitch " + juce::String (pitch, 0) + ", entree +12 dB : crete " + juce::String (r.peak, 2) + " pour une entree de "
+                   + juce::String (inPeak, 2) + ", queue " + juce::String (late, 2) + " <= debut " + juce::String (early, 2) + " (pas d'emballement)");
+    }
+
+    // 17. reverse et largeur
+    {
+        DdimProcessor a, b;
+        for (auto* p : { &a, &b }) setParam (*p, "mix", 100.f);
+        setParam (b, "reverse", 100.f);
+        const auto ra = run (a, 48000.0, 2, 2, 512, 1.5, sine (330.0));
+        const auto rb = run (b, 48000.0, 2, 2, 512, 1.5, sine (330.0));
+        float diff = 0.f;
+        for (size_t i = 0; i < ra.out.size(); ++i) diff = juce::jmax (diff, std::abs (ra.out[i] - rb.out[i]));
+        ddim::GrainEvent ev[64];
+        int rev = 0, n = b.engine.readEvents (ev, 64);
+        for (int i = 0; i < n; ++i) rev += ev[i].reversed ? 1 : 0;
+        check (diff > 0.05f && n > 0 && rev == n, "reverse 100 % : tous les grains lus a l'envers (" + juce::String (rev) + "/" + juce::String (n) + "), son different");
+    }
+    for (float width : { 0.f, 100.f, 200.f })
+    {
+        DdimProcessor p;
+        setParam (p, "mix", 100.f); setParam (p, "spread", 100.f); setParam (p, "width", width);
+        p.setPlayConfigDetails (2, 2, 48000.0, 512);
+        p.prepareToPlay (48000.0, 512);
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        juce::Random rnd (3);
+        double m = 0, sd = 0;
+        for (int b = 0; b < 200; ++b)
+        {
+            for (int i = 0; i < 512; ++i) { const float x = rnd.nextFloat() - 0.5f; buf.setSample (0, i, x); buf.setSample (1, i, x); }
+            p.processBlock (buf, midi);
+            if (b > 40)
+                for (int i = 0; i < 512; ++i)
+                {
+                    const double l = buf.getSample (0, i), r = buf.getSample (1, i);
+                    m += (l + r) * (l + r); sd += (l - r) * (l - r);
+                }
+        }
+        const double ratio = std::sqrt (sd / juce::jmax (1.0e-20, m));
+        static double r100 = 0.0;
+        if (width == 100.f) r100 = ratio;
+        check (width == 0.f ? ratio < 1.0e-6 : (width == 200.f ? ratio > r100 * 1.9 : ratio > 0.05),
+               "width " + juce::String (width, 0) + " % : side / mid = " + juce::String (ratio, 4) + (width == 0.f ? " (mono exact)" : ""));
+    }
+
+    // 18. bypass : fondu de 20 ms vers l'original, puis l'original exact
+    {
+        DdimProcessor p;
+        setParam (p, "mix", 100.f); setParam (p, "pitch", 12.f);
+        p.setPlayConfigDetails (2, 2, 48000.0, 256);
+        p.prepareToPlay (48000.0, 256);
+        juce::AudioBuffer<float> buf (2, 256);
+        juce::MidiBuffer midi;
+        long t = 0;
+        float maxStep = 0.f, prev = 0.f, err = 0.f;
+        for (int b = 0; b < 400; ++b)
+        {
+            if (b == 200) setParam (p, "bypass", 1.f);
+            for (int i = 0; i < 256; ++i, ++t) { const float x = 0.4f * (float) std::sin (0.03 * (double) t); buf.setSample (0, i, x); buf.setSample (1, i, x); }
+            juce::AudioBuffer<float> ref; ref.makeCopyOf (buf);
+            p.processBlock (buf, midi);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float y = buf.getSample (0, i);
+                if (b > 150) maxStep = juce::jmax (maxStep, std::abs (y - prev));
+                prev = y;
+                if (b > 210) err = juce::jmax (err, std::abs (y - ref.getSample (0, i)));
+            }
+        }
+        check (err < 1.0e-6f && maxStep < 0.1f, "bypass : original exact apres le fondu (ecart " + juce::String (err, 7) + "), saut max " + juce::String (maxStep, 3));
+    }
+
+    // 19. automation pendant la lecture : tous les reglages bougent a chaque bloc, aucun NaN, pas d'explosion
+    {
+        DdimProcessor p;
+        p.setPlayConfigDetails (2, 2, 48000.0, 128);
+        p.prepareToPlay (48000.0, 128);
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer midi;
+        juce::Random rnd (11);
+        bool finite = true;
+        float peak = 0.f;
+        long t = 0;
+        const char* ids[] = { "size", "density", "position", "spray", "jitter", "window", "reverse", "pitch", "pitchMode", "pitchStep",
+                              "pitchRandom", "spread", "width", "feedback", "lowCut", "highCut", "mix", "freeze" };
+        for (int b = 0; b < 3000; ++b)
+        {
+            for (auto* id : ids)
+                if (rnd.nextFloat() < 0.3f) p.apvts.getParameter (id)->setValueNotifyingHost (rnd.nextFloat());
+            for (int i = 0; i < 128; ++i, ++t) { const float x = 0.5f * (float) std::sin (0.02 * (double) t); buf.setSample (0, i, x); buf.setSample (1, i, x); }
+            p.processBlock (buf, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < 128; ++i) { const float y = buf.getSample (ch, i); finite = finite && std::isfinite (y); peak = juce::jmax (peak, std::abs (y)); }
+        }
+        check (finite && peak < 6.f, "automation de tous les reglages pendant 8 s : fini, crete " + juce::String (peak, 2));
+    }
+
+    // 20. presets d'usine : nombre, categories, valeurs valides, audibles, sans exces et distincts deux a deux
+    {
+        DdimProcessor p;
+        auto& pm = p.presets;
+        const auto& fac = pm.getFactory();
+        check (fac.size() >= 80, juce::String ((int) fac.size()) + " presets d'usine (80 minimum)");
+        bool catsOk = true;
+        for (auto& c : ddim::PresetManager::categoryOrder())
+        {
+            const int n = pm.getFactoryNamesIn (c).size();
+            catsOk = catsOk && (c == "INIT" ? n >= 1 : n >= 5);
+            std::cout << "  info  " << c << " : " << n << " presets" << std::endl;
+        }
+        check (catsOk, "16 categories remplies (INIT + au moins 5 par categorie)");
+        bool idsOk = true, unique = true;
+        juce::StringArray names;
+        for (auto& f : fac)
+        {
+            unique = unique && ! names.contains (f.name);
+            names.add (f.name);
+            for (auto& [id, v] : f.values)
+            {
+                auto* prm = p.apvts.getParameter (id);
+                if (prm == nullptr) { idsOk = false; std::cout << "  ?? parametre inconnu " << id << " dans " << f.name << std::endl; continue; }
+                const auto& r = prm->getNormalisableRange();
+                if (v < r.start - 1.0e-3f || v > r.end + 1.0e-3f) { idsOk = false; std::cout << "  ?? hors plage " << id << "=" << v << " dans " << f.name << std::endl; }
+            }
+        }
+        check (idsOk && unique, "presets : parametres connus, valeurs dans les plages, noms uniques");
+
+        // empreinte sonore : niveaux de 6 bandes, enveloppe temporelle, largeur
+        // signal de test : notes de piano synthetiques (attaque, decroissance) + bruit court
+        auto testSignal = [] (long t, double sr)
+        {
+            const double sec = (double) t / sr;
+            const int note = (int) (sec / 0.5);
+            const double ph = sec - note * 0.5;
+            const double f = 220.0 * std::pow (2.0, (double) ((note * 5) % 12) / 12.0);
+            float x = (float) (0.5 * std::exp (-ph * 6.0) * (std::sin (juce::MathConstants<double>::twoPi * f * sec) + 0.3 * std::sin (juce::MathConstants<double>::twoPi * 3 * f * sec)));
+            if (ph < 0.01) x += 0.3f * (float) std::sin (t * 1.7);
+            return sec < 2.0 ? x : 0.f;
+        };
+        std::vector<std::vector<float>> prints;
+        bool audible = true, bounded = true;
+        for (auto& f : fac)
+        {
+            DdimProcessor q;
+            q.presets.load (f.name);
+            q.setPlayConfigDetails (2, 2, 48000.0, 512);
+            q.prepareToPlay (48000.0, 512);
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer midi;
+            std::vector<float> L, R;
+            long t = 0;
+            for (int b = 0; b < 375; ++b)   // 4 s
+            {
+                for (int i = 0; i < 512; ++i, ++t) { const float x = testSignal (t, 48000.0); buf.setSample (0, i, x); buf.setSample (1, i, x); }
+                q.processBlock (buf, midi);
+                for (int i = 0; i < 512; ++i) { L.push_back (buf.getSample (0, i)); R.push_back (buf.getSample (1, i)); }
+            }
+            // part traitee audible : on compare au mix 0 (signal original)
+            float diff = 0.f, peak = 0.f;
+            for (size_t i = 0; i < L.size(); ++i)
+            {
+                const float dry = testSignal ((long) i, 48000.0);
+                diff += (L[i] - dry) * (L[i] - dry);
+                peak = juce::jmax (peak, std::abs (L[i]), std::abs (R[i]));
+            }
+            const float diffRms = std::sqrt (diff / (float) L.size());
+            if (diffRms < 0.01f) { audible = false; std::cout << "  ?? peu audible : " << f.name << " (" << diffRms << ")" << std::endl; }
+            if (! std::isfinite (peak) || peak > 2.5f) { bounded = false; std::cout << "  ?? crete " << peak << " : " << f.name << std::endl; }
+
+            std::vector<float> fp;
+            constexpr int order = 14, N = 1 << order;
+            juce::dsp::FFT fft (order);
+            const float edges[] = { 20, 150, 400, 1000, 2500, 6000, 20000 };
+            std::vector<double> bands (6, 0.0);
+            for (size_t start = 0; start + N <= L.size(); start += N)
+            {
+                std::vector<float> d ((size_t) N * 2, 0.f);
+                for (int i = 0; i < N; ++i) d[(size_t) i] = 0.5f * (L[start + (size_t) i] + R[start + (size_t) i]);
+                fft.performFrequencyOnlyForwardTransform (d.data());
+                for (int i = 1; i < N / 2; ++i)
+                {
+                    const double fr = (double) i * 48000.0 / N;
+                    for (int k = 0; k < 6; ++k) if (fr >= edges[k] && fr < edges[k + 1]) bands[(size_t) k] += (double) d[(size_t) i] * d[(size_t) i];
+                }
+            }
+            double tot = 1.0e-20; for (auto v : bands) tot += v;
+            for (auto v : bands) fp.push_back ((float) std::sqrt (v / tot));                  // forme du spectre
+            for (int w = 0; w < 16; ++w)                                                       // enveloppe (250 ms)
+            {
+                double e = 0; for (int i = 0; i < 12000; ++i) { const size_t k = (size_t) (w * 12000 + i); e += 0.5 * (L[k] * L[k] + R[k] * R[k]); }
+                fp.push_back ((float) std::sqrt (e / 12000.0) * 2.f);
+            }
+            double m = 1.0e-20, sd = 0;
+            for (size_t i = 0; i < L.size(); ++i) { m += (L[i] + R[i]) * (L[i] + R[i]); sd += (L[i] - R[i]) * (L[i] - R[i]); }
+            fp.push_back ((float) std::sqrt (sd / m));                                         // largeur
+            prints.push_back (fp);
+        }
+        check (audible, "chaque preset modifie audiblement le son");
+        check (bounded, "aucun preset ne depasse +8 dBFS de crete sur le signal de test");
+        float minD = 1.0e9f; juce::String pair;
+        for (size_t i = 0; i < prints.size(); ++i)
+            for (size_t j = i + 1; j < prints.size(); ++j)
+            {
+                float d = 0.f;
+                for (size_t k = 0; k < prints[i].size(); ++k) d += std::abs (prints[i][k] - prints[j][k]);
+                if (d < minD) { minD = d; pair = fac[i].name + " / " + fac[j].name; }
+            }
+        std::cout << "  info  presets les plus proches a l'oreille : " << pair << " (distance " << minD << ")" << std::endl;
+        check (minD > 0.08f, "presets distincts deux a deux (empreinte sonore)");
+    }
+
+    // 21. preset utilisateur : sauvegarde, rechargement, favori, renommage, suppression (dossier temporaire non : dossier reel, nom unique)
+    {
+        DdimProcessor p;
+        auto& pm = p.presets;
+        const juce::String name = "zz test " + juce::String (juce::Random::getSystemRandom().nextInt (1000000));
+        setParam (p, "size", 777.f);
+        setParam (p, "bypass", 1.f);
+        const bool saved = pm.save (name);
+        setParam (p, "size", 120.f);
+        const bool loaded = pm.load (name);
+        const bool sizeOk = std::abs (p.apvts.getRawParameterValue ("size")->load() - 777.f) < 0.5f;
+        const bool bypassKept = p.apvts.getRawParameterValue ("bypass")->load() > 0.5f;
+        pm.toggleFavourite (name);
+        const bool fav = pm.isFavourite (name);
+        const bool renamed = pm.rename (name, name + " b") && pm.isFavourite (name + " b") && pm.getCurrent() == name + " b";
+        const bool removed = pm.remove (name + " b") && ! pm.getUserNames().contains (name + " b") && ! pm.isFavourite (name + " b");
+        std::cout << "  info  sauve " << saved << " charge " << loaded << " size " << sizeOk << " bypass " << bypassKept << " favori " << fav
+                  << " renomme " << renamed << " supprime " << removed << std::endl;
+        check (saved && loaded && sizeOk && bypassKept && fav && renamed && removed,
+               "preset utilisateur : sauve, recharge (bypass non touche), favori, renomme, supprime");
+        setParam (p, "size", 100.f);
+        pm.load ("init");
+        const bool clean = ! pm.isModified();
+        setParam (p, "size", 300.f);
+        check (clean && pm.isModified(), "indicateur * : preset modifie detecte");
+        p.selectSlot (1); setParam (p, "size", 50.f); p.selectSlot (0);
+        check (std::abs (p.apvts.getRawParameterValue ("size")->load() - 300.f) < 0.5f, "slots A / B : chaque slot garde ses reglages");
+        p.selectSlot (1);
+        check (std::abs (p.apvts.getRawParameterValue ("size")->load() - 50.f) < 0.5f, "slots A / B : retour au slot B");
+        juce::MemoryBlock mb;
+        pm.load ("ciel");
+        p.getStateInformation (mb);
+        DdimProcessor q;
+        q.setStateInformation (mb.getData(), (int) mb.getSize());
+        check (q.presets.getCurrent() == "ciel" && ! q.presets.isModified() && q.apvts.getRawParameterValue ("pitch")->load() == 12.f,
+               "session : le nom du preset et ses valeurs reviennent a la reouverture");
+    }
+
     // 13. l'interface s'ouvre et se dessine ; option : capture PNG apres 1 s de son (les grains sont reels)
     {
         DdimProcessor p;
-        if (argc > 2) p.uiPage = juce::jlimit (0, 2, juce::String (argv[2]).getIntValue());
+        if (argc > 2) p.uiPage = juce::jlimit (0, 3, juce::String (argv[2]).getIntValue());
         setParam (p, "mix", 100.f);
         setParam (p, "spray", 300.f);
         std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
         check (ed != nullptr && ed->getWidth() > 0 && ed->getHeight() > 0, "interface creee");
+        if (argc <= 1)
+        {
+            // hasard "musical" : 25 tirages, tous finis, audibles et sans exces
+            auto* de = dynamic_cast<DdimEditor*> (ed.get());
+            bool ok = de != nullptr;
+            float worst = 0.f;
+            for (int k = 0; k < 25 && ok; ++k)
+            {
+                de->randomize();
+                const auto r = run (p, 48000.0, 2, 2, 512, 2.5, sine (330.0, 0.5f), -1.f, 0.5);
+                ok = r.finite && r.peak < 2.5f && rms (r.out, 24000) > 0.005f;
+                worst = juce::jmax (worst, r.peak);
+            }
+            check (ok, "random : 25 tirages finis, audibles, crete max " + juce::String (worst, 2));
+            for (int pg = 0; pg < DdimEditor::numPages; ++pg) de->setPage (pg);
+            check (p.uiPage == DdimEditor::numPages - 1, "les 4 pages s'ouvrent");
+        }
         if (argc > 1)
         {
             // un peu de son pour que la vue affiche de vrais grains

@@ -6,9 +6,14 @@ Membre de l'écosystème de rush : look et disposition personnalisables depuis l
 
 Design : style VENOM de ravenn (`Source/ui/Venom.*`), police Aldine fournie par rush.
 
-## État
+## État (0.2.0, refonte)
 
-Phase 2 : moteur granulaire (buffer circulaire de 8 s, 128 grains, fenêtres Hann / gaussienne / Hamming / Blackman / rectangulaire, size, density, position, spray, jitter, pitch). Trois pages : easy, advanced, experimental. La vue centrale montre les grains réellement joués (position, transposition, taille). Feuille de route : https://claude.ai/artifact/X1ymhz9qFm6m9VaHkUbLWm
+- Interface reconstruite sur la charte VENOM de ravenn (même gabarit 1240 x 880, en-tête, panneaux, potards, pastilles, ligne d'aide, onglets en bas, 12 looks). Aucun zoom au survol.
+- 4 pages : play (l'essentiel), grains, pitch, space & tone. Sortie (mix, input, output), crêtes, vue stéréo et espace des grains toujours visibles. Bouton ↺ par panneau.
+- Moteur : buffer de 8 s, 128 grains, 5 fenêtres, size, density, position, spray, jitter, reverse, freeze, pitch (+ hasard), spread, width (mid/side), feedback borné (95 %, anti-DC, saturation douce), low cut / high cut dans la boucle, bypass en fondu de 20 ms.
+- Pitch par paliers appliqués au son : continu (au centième), demi-ton, octave, pas libre. Nom de l'intervalle, graduations, règle cliquable, molette = un palier, clic droit = paliers et valeur exacte.
+- 83 presets d'usine en 16 catégories (INIT, SUBTLE, WIDE, ULTRA WIDE, DEPTH, SPACE, SHIMMER, PITCH, VOCALS, LEAD, KEYS, PADS, BASS, DRUMS, FX, EXPERIMENTAL), presets utilisateur (.ddim dans Documents/ddimensionss/Presets), favoris, recherche, renommer, supprimer, précédent / suivant, * si modifié, undo / redo, random musical, slots A B C D.
+- Tests : `Tests/DspTest.cpp` (90 vérifications, dont paliers au son, freeze, feedback, bypass, automation, presets audibles et distincts, sessions).
 
 ## Compiler
 
@@ -18,6 +23,6 @@ cmake --build build --target ddimensionss_VST3 ddimensionssTest
 build/ddimensionssTest_artefacts/Release/ddimensionssTest
 ```
 
-JUCE 8.0.12 est téléchargé automatiquement (ou `external/JUCE-8.0.12`). Sur GitHub Actions, chaque push produit l'installeur macOS (.pkg) et Windows (.exe) dans les artefacts du build.
+JUCE 8.0.12 est téléchargé automatiquement (ou `external/JUCE-8.0.12`). Sur GitHub Actions, chaque push publie l'installeur macOS (.pkg) et Windows (.exe) dans la pré-version GitHub `build-<branche>`.
 
 Les codes plugin (`Ddmn` / `Ddms`) sont provisoires : à figer avant la première sortie publique, puis ne plus jamais les changer.
