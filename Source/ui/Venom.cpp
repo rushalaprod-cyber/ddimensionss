@@ -487,6 +487,20 @@ Knob::Knob (juce::AudioProcessorValueTreeState& s, const juce::String& id, const
     setName (t);
 }
 
+void Knob::rebind (juce::AudioProcessorValueTreeState& s, const juce::String& id)
+{
+    if (id == paramId && att != nullptr) return;
+    att.reset();
+    paramId = id;
+    att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
+    if (auto* prm = s.getParameter (id))
+    {
+        slider.defaultValue = prm->convertFrom0to1 (prm->getDefaultValue());
+        slider.setDoubleClickReturnValue (true, slider.defaultValue);
+    }
+    repaint();
+}
+
 void Knob::resized()
 {
     auto r = getLocalBounds();

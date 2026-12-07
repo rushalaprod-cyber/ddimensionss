@@ -4,7 +4,10 @@ using namespace venom;
 
 namespace
 {
-    const char* tabNames[DdimEditor::numPages] = { "play", "grains", "pitch", "space & tone" };
+    const char* tabNames[DdimEditor::numPages] = { "play", "grains", "pitch", "space & tone", "points" };
+    constexpr int pointsPage = 4;
+    const ddim::PtField inspectorFields[] = { ddim::PtField::pos, ddim::PtField::pitch, ddim::PtField::mix, ddim::PtField::pan,
+                                              ddim::PtField::size, ddim::PtField::dens, ddim::PtField::rev };
     constexpr float Y = 306.f, H = 482.f;   // panneaux des pages (gabarit ravenn)
 
     void setParam (juce::AudioProcessorValueTreeState& s, const juce::String& id, float v)
@@ -154,6 +157,71 @@ DdimEditor::DdimEditor (DdimProcessor& p)
     place (*pills.add (new Pill (p.apvts, "freeze", "freeze", tFreeze)), 3);
     knob ("lowCut", "low cut", tLc, 3); knob ("highCut", "high cut", tHc, 3);
 
+    // ---- page 4 : points (inspecteur du point selectionne)
+    {
+        const char* titles[] = { "position", "pitch", "mix", "pan", "size", "density", "reverse" };
+        const juce::String tips[] = {
+            u8 ("où le point lit dans le passé (0 = maintenant, 4 s max). se règle aussi en glissant le point vers la gauche / droite."),
+            u8 ("transposition du point, calée sur les paliers du pitch global. se règle aussi en glissant le point vers le haut / bas."),
+            u8 ("volume du point (-inf à +6 dB). molette sur le point dans la vue = ±0,5 dB."),
+            u8 ("place du point dans la stéréo (spread ajoute de l'aléatoire autour)."),
+            u8 ("durée des grains de ce point."),
+            u8 ("nombre de grains par seconde pour ce point."),
+            u8 ("part des grains de ce point lus à l'envers.") };
+        for (int i = 0; i < 7; ++i)
+        {
+            const auto id = ddim::pointParamId (0, inspectorFields[i]);
+            Knob* k = nullptr;
+            if (inspectorFields[i] == ddim::PtField::pitch)
+            {
+                k = knobs.add (new Knob (p.apvts, id, titles[i], tips[i], std::make_unique<PitchSlider> (proc)));
+                k->slider.getProperties().set ("snapDisplay", true);
+                k->subText = [this] { const int pk = pointsCtrl.getPrimary(); const auto n = pk >= 0 ? ddim::intervalName (proc.effectivePointPitch (pk)) : juce::String();
+                                      return n.isNotEmpty() ? n : u8 ("entre deux demi-tons"); };
+                place (*k, pointsPage);
+            }
+            else k = &knob (id, titles[i], tips[i], pointsPage);
+            if (inspectorFields[i] == ddim::PtField::pan) k->slider.getProperties().set ("zeroAt", 0.5);
+            ptKnobs.push_back (k);
+        }
+        ptMute = pills.add (new Pill (p.apvts, ddim::pointParamId (0, ddim::PtField::mute), "mute", u8 ("coupe ce point (ses grains s'éteignent en douceur).")));
+        ptSolo = pills.add (new Pill (p.apvts, ddim::pointParamId (0, ddim::PtField::solo), "solo", u8 ("n'écoute que les points en solo (le nuage se tait).")));
+        place (*ptMute, pointsPage);
+        place (*ptSolo, pointsPage);
+
+        struct Act { const char* text; const char* tip; std::function<void()> fn; };
+        const std::vector<Act> acts = {
+            { "copier", "copie tous les réglages du point sélectionné (ctrl/cmd + c). marche aussi vers une autre instance ou un autre projet.", [this] { pointsCtrl.copyPoint(); } },
+            { "coller", "applique les réglages copiés au(x) point(s) sélectionné(s) (ctrl/cmd + maj + v). les autres points ne bougent pas.", [this] { pointsCtrl.pastePoint(); } },
+            { "dupliquer", "crée une copie du point (ctrl/cmd + d), décalée de 80 ms pour rester visible.", [this] { pointsCtrl.duplicate(); } },
+            { "reset", "remet les réglages du point par défaut (position et pitch gardés).", [this] { pointsCtrl.resetSelected(); } },
+            { "supprimer", "supprime le point (suppr). annulable.", [this] { pointsCtrl.deleteSelected(); } },
+            { "random", "hasard musical sur le point sélectionné : hauteur consonante, niveau prudent.", [this] { pointsCtrl.randomizeSelected(); } } };
+        for (auto& a : acts)
+        {
+            auto* b = ptActions.add (new juce::TextButton (a.text));
+            b->setTooltip (juce::String::fromUTF8 (a.tip));
+            b->getProperties().set ("title", "point");
+            b->onClick = a.fn;
+            place (*b, pointsPage);
+        }
+        const std::vector<Act> glob = {
+            { "copier la sélection", "copie tous les points sélectionnés (positions, pitches et réglages).", [this] { pointsCtrl.copySelection(); } },
+            { "coller la sélection", "recrée les points copiés à leurs positions et pitches (ctrl/cmd + v). s'il manque des places, rien n'est collé.", [this] { pointsCtrl.pasteSelection(); } },
+            { "tout sélectionner", "sélectionne tous les points (ctrl/cmd + a).", [this] { pointsCtrl.selectAll(); } },
+            { "random points", "nouveau jeu de points au hasard, musical (accord, quintes, octaves). remplace les points, annulable.", [this] { pointsCtrl.randomizePoints(); } },
+            { "effacer tout", "supprime tous les points. annulable.", [this] { pointsCtrl.deleteAll(); } } };
+        for (auto& a : glob)
+        {
+            auto* b = ptGlobal.add (new juce::TextButton (juce::String::fromUTF8 (a.text)));
+            b->setTooltip (juce::String::fromUTF8 (a.tip));
+            b->getProperties().set ("title", "points");
+            b->onClick = a.fn;
+            place (*b, pointsPage);
+        }
+        knob ("cloud", "cloud", u8 ("niveau du nuage (les grains réglés par les potards globaux). 0 % = seuls les points jouent."), pointsPage);
+    }
+
     // ---- sortie (toujours visible)
     mixK = &knob ("mix", "mix", u8 ("dosage entre le son original et le son traité (0 % = original seul)."), -1);
     inK = &knob ("input", "input", u8 ("gain avant le moteur granulaire."), -1);
@@ -180,6 +248,8 @@ DdimEditor::DdimEditor (DdimProcessor& p)
         { "stereo", 3, {}, u8 ("largeur mesurée en direct dans la vue stéréo en haut"), { "width", "spread" } },
         { "feedback", 3, {}, u8 ("freeze fige la matière ; le feedback la fait vivre"), { "feedback", "freeze" } },
         { "filter", 3, {}, u8 ("filtres du son traité, dans la boucle de feedback"), { "lowCut", "highCut" } },
+        { "point", pointsPage, {}, u8 ("double-clic dans la vue = ajouter · glisser = déplacer (alt = fin) · maj + clic = sélection multiple · clic droit = menu"), {} },
+        { "points", pointsPage, {}, u8 ("cloud dose le nuage ; les points s'y ajoutent"), { "cloud" } },
     };
     for (size_t i = 0; i < panels.size(); ++i)
     {
@@ -193,8 +263,8 @@ DdimEditor::DdimEditor (DdimProcessor& p)
     // ---- en-tete
     undoBtn.getProperties().set ("icon", "undo"); undoBtn.setTooltip ("annuler (undo)");
     redoBtn.getProperties().set ("icon", "redo"); redoBtn.setTooltip (u8 ("rétablir (redo)"));
-    undoBtn.onClick = [this] { proc.undo.undo(); };
-    redoBtn.onClick = [this] { proc.undo.redo(); };
+    undoBtn.onClick = [this] { proc.undo.undo(); pointsCtrl.prune(); };
+    redoBtn.onClick = [this] { proc.undo.redo(); pointsCtrl.prune(); };
     resetBtn.setTooltip (u8 ("remet tous les réglages par défaut (preset init). annulable."));
     resetBtn.onClick = [this] { proc.resetAllParameters(); };
     prevBtn.setTooltip (u8 ("preset précédent")); nextBtn.setTooltip ("preset suivant");
@@ -251,6 +321,25 @@ DdimEditor::DdimEditor (DdimProcessor& p)
         addAndMakeVisible (t);
     }
 
+    // ---- points : vue editable, jeux de points dans l'en-tete de la vue des grains
+    grainView.setController (&pointsCtrl);
+    grainView.onPointClicked = [this] { if (page != pointsPage) setPage (pointsPage); };
+    grainView.onPointMenu = [this] (int k, juce::Point<int> at) { showPointMenu (k, at); };
+    pointsCtrl.onChange = [this] { updateInspector(); };
+    setPrev.setTooltip (u8 ("jeu de points précédent (remplace les points, annulable)"));
+    setNext.setTooltip (u8 ("jeu de points suivant (remplace les points, annulable)"));
+    setName.setTooltip (u8 ("jeux de points : usine et les tiens. charger remplace les points actuels (annulable)."));
+    setSave.setTooltip (u8 ("enregistre les points actuels comme jeu (documents/ddimensionss/points)."));
+    setPrev.onClick = [this] { pointsCtrl.loadSet (proc.pointPresets.neighbour (proc.pointSetName, -1)); };
+    setNext.onClick = [this] { pointsCtrl.loadSet (proc.pointPresets.neighbour (proc.pointSetName, 1)); };
+    setName.onClick = [this] { showPointSetMenu(); };
+    setSave.onClick = [this] { savePointSet(); };
+    for (auto* b : { &setPrev, &setName, &setNext, &setSave })
+    {
+        b->getProperties().set ("title", "jeux de points");
+        addAndMakeVisible (b);
+    }
+
     addChildComponent (browser);
     browser.onClose = [this] { browser.setVisible (false); };
     browser.onSave = [this] { savePreset(); };
@@ -274,6 +363,7 @@ DdimEditor::DdimEditor (DdimProcessor& p)
     skin.registerControl (grainView, "view.grains", "Espace des grains", "Affichage", eco::canMove | eco::canHide);
     skin.registerControl (stereoView, "view.stereo", u8 ("Vue stéréo"), "Affichage", eco::canMove | eco::canHide);
     skin.registerControl (meters, "view.meters", u8 ("Crêtes"), "Affichage", eco::canMove | eco::canHide);
+    skin.registerControl (setName, "view.pointsets", "Jeux de points", "Affichage");
     for (auto* k : knobs)
     {
         int pg = -1;
@@ -341,8 +431,27 @@ void DdimEditor::setPage (int pg)
     for (auto& [c, pp] : pageOf) c->setVisible (pp < 0 || pp == page);
     for (int i = 0; i < tabs.size(); ++i) tabs[i]->setToggleState (i == page, juce::dontSendNotification);
     updatePitchSteps();
+    updateInspector();
     resized();
     repaint();
+}
+
+void DdimEditor::updateInspector()
+{
+    // l'inspecteur suit le point principal de la selection ; rien d'affiche sans selection
+    const int k = pointsCtrl.getPrimary();
+    if (k >= 0 && k != boundPoint)
+    {
+        for (size_t i = 0; i < ptKnobs.size(); ++i) ptKnobs[i]->rebind (proc.apvts, ddim::pointParamId (k, inspectorFields[i]));
+        ptMute->rebind (proc.apvts, ddim::pointParamId (k, ddim::PtField::mute));
+        ptSolo->rebind (proc.apvts, ddim::pointParamId (k, ddim::PtField::solo));
+        boundPoint = k;
+    }
+    const bool show = page == pointsPage && k >= 0;
+    for (auto* c : ptKnobs) c->setVisible (show);
+    for (auto* c : { (juce::Component*) ptMute, (juce::Component*) ptSolo }) c->setVisible (show);
+    for (auto* b : ptActions) b->setVisible (show);
+    if (page == pointsPage) repaint();
 }
 
 void DdimEditor::updatePitchSteps()
@@ -370,6 +479,7 @@ void DdimEditor::updatePitchSteps()
 
 void DdimEditor::resetSection (const Panel& pn)
 {
+    if (pn.title == "point") { pointsCtrl.resetSelected(); return; }
     proc.undo.beginNewTransaction ("reset " + pn.title);
     for (auto& id : pn.ids)
         if (auto* prm = proc.apvts.getParameter (id))
@@ -423,6 +533,122 @@ void DdimEditor::savePreset()
         else juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("preset non enregistré")
                                                .withMessage (u8 ("nom vide ou déjà pris par un preset d'usine.")).withButton ("ok")
                                                .withAssociatedComponent (safe.getComponent()), nullptr);
+    }), true);
+}
+
+void DdimEditor::showPointMenu (int k, juce::Point<int> at)
+{
+    juce::PopupMenu m;
+    const int nSel = pointsCtrl.getSelection().size();
+    const auto cmd = juce::String ((juce::SystemStats::getOperatingSystemType() & juce::SystemStats::MacOSX) != 0 ? "cmd" : "ctrl");
+    if (k >= 0)
+    {
+        const auto d = ddim::readPoint (proc.apvts, k);
+        m.addSectionHeader ("point " + juce::String (k + 1));
+        m.addItem (1, "copy point  (" + cmd + " + c)");
+        m.addItem (2, "paste point  (" + cmd + u8 (" + maj + v)"));
+        m.addItem (3, "duplicate point  (" + cmd + " + d)");
+        m.addItem (4, "reset point");
+        m.addItem (5, "delete point  (suppr)");
+        m.addSeparator();
+        m.addItem (6, "mute", true, d.mute);
+        m.addItem (7, "solo", true, d.solo);
+        m.addItem (8, "random");
+        m.addSeparator();
+        m.addItem (9, "copy selection  (" + juce::String (nSel) + ")", nSel > 0);
+    }
+    else
+    {
+        m.addSectionHeader ("points");
+        m.addItem (20, u8 ("ajouter un point ici"));
+        m.addItem (21, "select all  (" + cmd + " + a)");
+        m.addItem (22, "random points");
+        m.addItem (23, "effacer tout");
+    }
+    m.addItem (10, "paste selection  (" + cmd + " + v)");
+    const auto local = at.toFloat();
+    juce::Component::SafePointer<DdimEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea ({ grainView.localPointToGlobal (at), grainView.localPointToGlobal (at) }),
+                     [safe, k, local] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& c = safe->pointsCtrl;
+        switch (r)
+        {
+            case 1: c.copyPoint(); break;
+            case 2: c.pastePoint(); break;
+            case 3: c.duplicate(); break;
+            case 4: c.resetSelected(); break;
+            case 5: c.deleteSelected(); break;
+            case 6: case 7:
+            {
+                const auto f = r == 6 ? ddim::PtField::mute : ddim::PtField::solo;
+                safe->proc.beginPointEdit (r == 6 ? "mute" : "solo");
+                const bool v = ddim::readPoint (safe->proc.apvts, k).get (f) < 0.5f;
+                for (int s : c.getSelection()) ddim::writeField (safe->proc.apvts, s, f, v ? 1.f : 0.f);
+                safe->proc.endPointEdit();
+                break;
+            }
+            case 8: c.randomizeSelected(); break;
+            case 9: c.copySelection(); break;
+            case 10: c.pasteSelection(); break;
+            case 20: if (c.addPoint (safe->grainView.posFromX (local.x), safe->grainView.pitchFromY (local.y)) >= 0) safe->setPage (pointsPage); break;
+            case 21: c.selectAll(); break;
+            case 22: c.randomizePoints(); break;
+            case 23: c.deleteAll(); break;
+            default: break;
+        }
+    });
+}
+
+void DdimEditor::showPointSetMenu()
+{
+    juce::PopupMenu m;
+    auto& pp = proc.pointPresets;
+    const auto factory = pp.getFactoryNames(), user = pp.getUserNames();
+    m.addSectionHeader (u8 ("jeux d'usine"));
+    for (int i = 0; i < factory.size(); ++i) m.addItem (1 + i, factory[i], true, factory[i] == proc.pointSetName);
+    if (! user.isEmpty())
+    {
+        m.addSectionHeader ("mes jeux");
+        for (int i = 0; i < user.size(); ++i) m.addItem (1000 + i, user[i], true, user[i] == proc.pointSetName);
+    }
+    m.addSeparator();
+    m.addItem (5000, u8 ("enregistrer les points…"));
+    if (user.contains (proc.pointSetName)) m.addItem (5001, u8 ("supprimer « ") + proc.pointSetName + u8 (" »"));
+    m.addItem (5002, u8 ("ouvrir le dossier des jeux"));
+    juce::Component::SafePointer<DdimEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&setName), [safe, factory, user] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        if (r >= 1 && r <= factory.size()) safe->pointsCtrl.loadSet (factory[r - 1]);
+        else if (r >= 1000 && r < 1000 + user.size()) safe->pointsCtrl.loadSet (user[r - 1000]);
+        else if (r == 5000) safe->savePointSet();
+        else if (r == 5001)
+        {
+            const auto n = safe->proc.pointSetName;
+            if (safe->proc.pointPresets.remove (n)) { safe->pointsCtrl.message (u8 ("jeu « ") + n + u8 (" » supprimé")); safe->proc.pointSetName = "vide"; }
+        }
+        else if (r == 5002)
+        {
+            auto dir = ddim::PointPresets::getDirectory();
+            dir.createDirectory();
+            dir.startAsProcess();
+        }
+    });
+}
+
+void DdimEditor::savePointSet()
+{
+    auto* w = new juce::AlertWindow ("enregistrer les points", "nom du jeu de points :", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", proc.pointPresets.isFactory (proc.pointSetName) ? juce::String() : proc.pointSetName);
+    w->addButton ("ok", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("annuler", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<DdimEditor> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
+    {
+        if (r != 1 || safe == nullptr) return;
+        safe->pointsCtrl.saveSet (w->getTextEditorContents ("name"));
     }), true);
 }
 
@@ -480,6 +706,15 @@ void DdimEditor::timerCallback()
         slotBtns[i]->setToggleState (i == slot, juce::dontSendNotification);
         slotBtns[i]->setAlpha (proc.slotHasState (i) ? 1.f : 0.5f);
     }
+    // points : selection a jour (undo, automation, preset), nom du jeu, messages dans l'aide
+    pointsCtrl.prune();
+    setName.setButtonText (proc.pointSetName + juce::String::fromUTF8 ("  \xe2\x96\xbe"));
+    if (pointsCtrl.messageTime != shownMsgTime)
+    {
+        shownMsgTime = pointsCtrl.messageTime;
+        help.show ("points", {}, pointsCtrl.lastMessage);
+    }
+    if (page == pointsPage) repaint (panels[panels.size() - 2].area.withHeight (juce::roundToInt (40.f * (float) getWidth() / baseW)));
     undoBtn.setEnabled (proc.undo.canUndo());
     redoBtn.setEnabled (proc.undo.canRedo());
 
@@ -608,6 +843,40 @@ void DdimEditor::paint (juce::Graphics& g)
         g.setColour (dim);
         g.setFont (font (9.5f * s, true, 0.3f));
         g.drawText (u8 ("intervalles"), u.toFloat().translated (0, -14.f * s).withHeight (13.f * s), Justification::centred);
+    }
+    if (page == pointsPage)
+    {
+        // en-tete de l'inspecteur : couleur + numero du point, ou mode d'emploi s'il n'y a pas de selection
+        const auto& pa = panels[panels.size() - 2].area;
+        const int k = pointsCtrl.getPrimary();
+        auto hr = pa.toFloat().reduced (16.f * s, 10.f * s).withHeight (20.f * s).withTrimmedLeft (60.f * s).withTrimmedRight (40.f * s);
+        g.setFont (font (11.f * s));
+        if (k >= 0)
+        {
+            const auto col = PointsController::colourFor (k);
+            g.setColour (col);
+            g.fillEllipse (hr.removeFromLeft (14.f * s).withSizeKeepingCentre (12.f * s, 12.f * s));
+            hr.removeFromLeft (6.f * s);
+            g.setColour (text);
+            const int n = pointsCtrl.getSelection().size();
+            g.drawText (lower ("point " + String (k + 1) + (n > 1 ? u8 ("  ·  ") + String (n) + u8 (" sélectionnés (l'inspecteur règle le point ") + String (k + 1) + ")" : String())),
+                        hr, Justification::centredLeft);
+        }
+        else
+        {
+            auto body = pa.toFloat().reduced (40.f * s, 80.f * s);
+            g.setColour (dim);
+            g.setFont (font (13.f * s));
+            g.drawFittedText (lower (u8 ("aucun point sélectionné.\n\ndouble-clic dans la vue des grains pour ajouter un point,\nou charge un jeu de points dans l'en-tête de la vue.")),
+                              body.toNearestInt(), Justification::centred, 6, 0.9f);
+        }
+        const auto& pb = panels.back().area;
+        int on = 0;
+        for (int i = 0; i < ddim::maxPoints; ++i) on += pointsCtrl.isOn (i) ? 1 : 0;
+        auto cr = pb.toFloat().reduced (16.f * s, 0).withY ((float) pb.getY() + 36.f * s + 170.f * s).withHeight (28.f * s);
+        g.setColour (text);
+        g.setFont (font (12.f * s));
+        g.drawText (String (on) + " / " + String (ddim::maxPoints) + " points", cr, Justification::centred);
     }
     if (getProperties()["byp"])
     {
@@ -784,6 +1053,44 @@ void DdimEditor::resized()
         if (auto* k = knobOn (3, "lowCut")) k->setBounds (a.removeFromTop (hh).withSizeKeepingCentre (px (150), hh).reduced (px (4)));
         if (auto* k = knobOn (3, "highCut")) k->setBounds (a.withSizeKeepingCentre (px (150), a.getHeight()).reduced (px (4)));
     }
+
+    // page 4 : points
+    area ("point", pointsPage) = R (12, Y, 652, H);
+    area ("points", pointsPage) = R (676, Y, 312, H);
+    {
+        auto a = inner (area ("point", pointsPage));
+        auto acts = a.removeFromBottom (px (34));
+        a.removeFromBottom (px (14));
+        const int rh = a.getHeight() / 2;
+        auto row1 = a.removeFromTop (rh), row2 = a;
+        const int cw = row1.getWidth() / 4;
+        for (int i = 0; i < 4; ++i) ptKnobs[(size_t) i]->setBounds (row1.removeFromLeft (cw).reduced (px (6)));
+        for (int i = 4; i < 7; ++i) ptKnobs[(size_t) i]->setBounds (row2.removeFromLeft (cw).reduced (px (6)));
+        auto ms = row2.reduced (px (10), 0);
+        const int ph = px (34);
+        auto pills2 = ms.withSizeKeepingCentre (ms.getWidth(), ph * 2 + px (12));
+        ptMute->setBounds (pills2.removeFromTop (ph));
+        pills2.removeFromTop (px (12));
+        ptSolo->setBounds (pills2.removeFromTop (ph));
+        const int bw = acts.getWidth() / ptActions.size();
+        for (auto* b : ptActions) b->setBounds (acts.removeFromLeft (bw).reduced (px (3), 0));
+    }
+    {
+        auto a = inner (area ("points", pointsPage));
+        if (auto* k = knobOn (pointsPage, "cloud")) k->setBounds (a.removeFromTop (px (170)).withSizeKeepingCentre (px (140), px (170)));
+        a.removeFromTop (px (34));   // nombre de points (dessine)
+        for (auto* b : ptGlobal)
+        {
+            b->setBounds (a.removeFromTop (px (32)).reduced (px (8), 0));
+            a.removeFromTop (px (8));
+        }
+    }
+
+    // jeux de points : dans l'en-tete de la vue des grains
+    setPrev.setBounds (R (460, 86, 26, 24));
+    setName.setBounds (R (490, 86, 180, 24));
+    setNext.setBounds (R (674, 86, 26, 24));
+    setSave.setBounds (R (704, 86, 70, 24));
 
     // resets par partie (↺ en haut a droite de chaque panneau)
     for (size_t i = 0; i < panels.size(); ++i)

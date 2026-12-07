@@ -100,7 +100,9 @@ namespace venom
         void resized() override;
         void paint (juce::Graphics&) override;
         FineSlider& slider;
-        const juce::String paramId, title;
+        juce::String paramId;
+        const juce::String title;
+        void rebind (juce::AudioProcessorValueTreeState&, const juce::String& newParamId);   // meme potard, autre parametre
         std::function<juce::String()> subText;               // 3e ligne optionnelle (ex. nom de l'intervalle)
     private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
@@ -124,6 +126,11 @@ namespace venom
     public:
         Pill (juce::AudioProcessorValueTreeState&, const juce::String& id, const juce::String& text, const juce::String& tip);
         void resized() override { button.setBounds (getLocalBounds()); }
+        void rebind (juce::AudioProcessorValueTreeState& s, const juce::String& id)
+        {
+            att.reset();
+            att = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (s, id, button);
+        }
         juce::TextButton button;
     private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> att;

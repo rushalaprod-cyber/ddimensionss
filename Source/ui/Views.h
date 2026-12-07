@@ -1,6 +1,7 @@
 #pragma once
 #include "Venom.h"
 #include "../PluginProcessor.h"
+#include "PointsUI.h"
 
 // Visualisations de ddimensionss. Toutes lisent des donnees reelles du moteur audio
 // (evenements de grains, echantillons du wet, crêtes) : aucune animation inventee.
@@ -11,14 +12,47 @@
 class GrainView : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
-    explicit GrainView (DdimProcessor& p) : proc (p) { startTimerHz (60); setInterceptsMouseClicks (true, false); }
+    explicit GrainView (DdimProcessor& p) : proc (p) { startTimerHz (60); setInterceptsMouseClicks (true, false); setWantsKeyboardFocus (true); }
     void paint (juce::Graphics&) override;
+
+    // edition des points (nullptr = vue en lecture seule)
+    void setController (PointsController* c) { ctrl = c; }
+    std::function<void()> onPointClicked;            // l'editeur ouvre la page points
+    std::function<void (int point, juce::Point<int>)> onPointMenu;   // clic droit (point = -1 : dans le vide)
+
+    juce::Rectangle<float> plotArea() const;
+    juce::Point<float> pointToScreen (float posMs, float pitch) const;
+    float posFromX (float x) const;
+    float pitchFromY (float y) const;
+    int hitPoint (juce::Point<float>) const;         // -1 si aucun
+
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+
 private:
     void timerCallback() override;
+    void updateTip (int hover);
     struct Particle { ddim::GrainEvent e; float life = 0.f; };
     DdimProcessor& proc;
-    std::array<Particle, 600> particles {};
+    PointsController* ctrl = nullptr;
+    std::array<Particle, 1200> particles {};
     int next = 0, alive = 0;
+
+    // glisser des points
+    struct DragStart { int k; float pos, pitch; };
+    std::vector<DragStart> dragStart;
+    bool dragging = false, moved = false, banding = false;
+    juce::Point<float> bandStart, bandEnd;
+    juce::Array<int> bandBase;
+    int hover = -1, clicked = -1;
+    double lastSig = -1.0;
+    double lastPaintMsg = 0.0;
 };
 
 // Vue stereo du wet : goniometre (500 derniers points), correlation et largeur mesurees.

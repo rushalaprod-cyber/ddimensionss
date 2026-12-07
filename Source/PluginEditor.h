@@ -20,9 +20,11 @@ public:
     void mouseExit (const juce::MouseEvent&) override {}
 
     static constexpr float baseW = 1240.f, baseH = 880.f;
-    static constexpr int numPages = 4;
+    static constexpr int numPages = 5;
     void setPage (int page);
     void randomize();                     // public : utilise par les tests
+    PointsController& points() { return pointsCtrl; }   // public : utilise par les tests
+    GrainView& getGrainView() { return grainView; }
 
 private:
     // potard du pitch : se cale sur les paliers du mode actif (son et affichage), molette = un palier
@@ -47,6 +49,10 @@ private:
     void applyColours();
     void updatePitchSteps();
     void buildBackground (float pxScale);
+    void updateInspector();
+    void showPointMenu (int point, juce::Point<int> where);
+    void showPointSetMenu();
+    void savePointSet();
 
     DdimProcessor& proc;
     venom::LookAndFeel lnf;
@@ -76,6 +82,15 @@ private:
     std::vector<Panel> panels;
     venom::Knob* mixK = nullptr; venom::Knob* inK = nullptr; venom::Knob* outK = nullptr;
     std::vector<venom::Knob*> pitchKnobs, stepKnobs;
+
+    // ---- points (page 4) : inspecteur du point selectionne, actions, jeux de points dans l'en-tete de la vue
+    PointsController pointsCtrl { proc };
+    std::vector<venom::Knob*> ptKnobs;           // position, pitch, mix, pan, size, density, reverse
+    venom::Pill* ptMute = nullptr; venom::Pill* ptSolo = nullptr;
+    juce::OwnedArray<juce::TextButton> ptActions, ptGlobal;
+    juce::TextButton setPrev { "<" }, setName, setNext { ">" }, setSave { "save" };
+    int boundPoint = -1;
+    double shownMsgTime = -1.0e9;
 
     PresetBrowser browser;
     juce::Rectangle<int> header, logoArea, tabArea;

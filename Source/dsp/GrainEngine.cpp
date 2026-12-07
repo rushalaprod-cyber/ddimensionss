@@ -35,6 +35,7 @@ void GrainEngine::prepare (double sampleRate, int)
         for (int i = 0; i <= windowSize; ++i)
             tables[(size_t) w][(size_t) i] = windowValue ((Window) w, (float) i / (float) windowSize);
     dcR = (float) std::exp (-juce::MathConstants<double>::twoPi * 20.0 / sr);   // anti-DC a 20 Hz dans la boucle
+    gainSmooth = 1.f - (float) std::exp (-1.0 / (0.01 * sr));                    // niveaux lisses en ~10 ms
     reset();
 }
 
@@ -43,6 +44,11 @@ void GrainEngine::reset()
     ring.clear();
     writeCount = 0;
     for (auto& g : grains) g.active = false;
+    numAct = 0;
+    numFree = maxGrains;
+    for (int i = 0; i < maxGrains; ++i) freeList[(size_t) i] = maxGrains - 1 - i;
+    ptPhase.fill (0.0); ptThreshold.fill (1.0); ptWasOn.fill (false);
+    srcGain.fill (0.f); srcNorm.fill (1.f);
     phase = 0.0;
     threshold = 1.0;
     rng.setSeed (0x0dd1);
@@ -90,23 +96,33 @@ int GrainEngine::readEvents (GrainEvent* dest, int maxCount)
     return n;
 }
 
-void GrainEngine::spawn (const GrainParams& p)
+void GrainEngine::spawn (const GrainParams& p, int src)
 {
-    Grain* g = nullptr;
-    for (auto& c : grains)
-        if (! c.active) { g = &c; break; }
-    if (g == nullptr) return;   // 128 grains deja actifs : on saute cette naissance (pas de coupure)
+    if (numFree == 0) return;   // reserve pleine : on saute cette naissance (pas de coupure)
+
+    // reglages de la source : le nuage (potards globaux) ou un point
+    const bool cloud = src >= maxPoints;
+    const PointParams* pt = cloud ? nullptr : &p.points[(size_t) src];
+    const float posMs = cloud ? p.positionMs : pt->positionMs;
+    const float sizeMs = cloud ? p.sizeMs : pt->sizeMs;
+    const float pitch = cloud ? p.pitchSemis : pt->pitchSemis;
+    const float revProb = cloud ? p.reverse : pt->reverse;
+    const float panCentre = cloud ? 0.f : juce::jlimit (-1.f, 1.f, pt->pan);
+
+    const int gi = freeList[(size_t) --numFree];
+    Grain* g = &grains[(size_t) gi];
+    activeList[(size_t) numAct++] = gi;
 
     const float rnd = juce::jlimit (0.f, 24.f, p.pitchRandom);
-    const float semis = juce::jlimit (-36.f, 36.f, p.pitchSemis + (rnd > 0.f ? rnd * (rng.nextFloat() * 2.f - 1.f) : 0.f));
-    const bool reversed = p.reverse > 0.f && rng.nextFloat() < p.reverse;
+    const float semis = juce::jlimit (-36.f, 36.f, pitch + (rnd > 0.f ? rnd * (rng.nextFloat() * 2.f - 1.f) : 0.f));
+    const bool reversed = revProb > 0.f && rng.nextFloat() < revProb;
     const double speed = std::pow (2.0, (double) semis / 12.0);
     const double rate = reversed ? -speed : speed;
-    const int length = juce::jlimit (16, bufSize / 4, (int) std::lround (juce::jlimit (1.f, 2000.f, p.sizeMs) * 0.001 * sr));
+    const int length = juce::jlimit (16, bufSize / 4, (int) std::lround (juce::jlimit (1.f, 2000.f, sizeMs) * 0.001 * sr));
 
     // distance derriere la tete d'ecriture, bornee pour que le grain ne croise jamais la tete
     // d'ecriture et ne sorte jamais du buffer pendant toute sa vie
-    double dist = (double) juce::jlimit (0.f, maxPositionMs, p.positionMs) * 0.001 * sr;
+    double dist = (double) juce::jlimit (0.f, maxPositionMs, posMs) * 0.001 * sr;
     dist += (double) juce::jlimit (0.f, 1000.f, p.sprayMs) * 0.001 * sr * (rng.nextDouble() * 2.0 - 1.0);
     const double head = p.freeze ? 0.0 : 1.0;                  // vitesse de la tete d'ecriture
     const double drift = (double) length * (head - rate);      // variation de la distance pendant le grain
@@ -115,7 +131,7 @@ void GrainEngine::spawn (const GrainParams& p)
     dist = juce::jlimit (minDist, juce::jmax (minDist, maxDist), dist);
 
     // panoramique a puissance constante (centre = gain 1)
-    const float pan = juce::jlimit (0.f, 1.f, p.spread) * (rng.nextFloat() * 2.f - 1.f);
+    const float pan = juce::jlimit (-1.f, 1.f, panCentre + juce::jlimit (0.f, 1.f, p.spread) * (rng.nextFloat() * 2.f - 1.f));
     const float ang = (pan + 1.f) * juce::MathConstants<float>::pi * 0.25f;
 
     g->active = true;
@@ -125,15 +141,18 @@ void GrainEngine::spawn (const GrainParams& p)
     g->age = 0;
     // 1 ms de fondu aux bords pour toutes les fenetres (Hamming et rectangulaire ne valent pas 0 aux bords)
     g->fade = juce::jmax (1, juce::jmin (length / 2, (int) std::lround (0.001 * sr)));
-    g->gainL = normGain * std::cos (ang) * juce::MathConstants<float>::sqrt2;
-    g->gainR = normGain * std::sin (ang) * juce::MathConstants<float>::sqrt2;
+    const float norm = srcNorm[(size_t) juce::jmin (src, maxPoints)];
+    g->gainL = norm * std::cos (ang) * juce::MathConstants<float>::sqrt2;
+    g->gainR = norm * std::sin (ang) * juce::MathConstants<float>::sqrt2;
+    g->src = juce::jmin (src, maxPoints);
     g->window = tables[(size_t) p.window].data();
 
     GrainEvent e;
     e.position01 = (float) juce::jlimit (0.0, 1.0, dist / ((double) maxPositionMs * 0.001 * sr + 1.0));
     e.pitchSemis = semis;
     e.sizeMs = (float) length * 1000.f / (float) sr;
-    e.amp = normGain;
+    e.amp = norm * (cloud ? p.cloud : pt->gain);
+    e.source = cloud ? -1 : src;
     e.pan = pan;
     e.reversed = reversed;
     pushEvent (e);
@@ -155,6 +174,26 @@ void GrainEngine::process (const float* const* in, int numIn, float* outL, float
     // compensation de niveau : nombre moyen de grains superposes
     const float overlap = density * juce::jlimit (1.f, 2000.f, p.sizeMs) * 0.001f;
     normGain = 1.f / std::sqrt (juce::jmax (1.f, overlap * 0.5f));
+    srcNorm[(size_t) maxPoints] = normGain;
+
+    // niveaux cibles : solo d'un point = on n'entend que les points en solo (le nuage se tait)
+    bool anySolo = false;
+    for (const auto& pt : p.points) anySolo = anySolo || (pt.on && pt.solo);
+    std::array<float, maxPoints + 1> target {};
+    std::array<double, maxPoints> ptStep {};
+    for (int k = 0; k < maxPoints; ++k)
+    {
+        const auto& pt = p.points[(size_t) k];
+        const bool audible = pt.on && ! pt.mute && (! anySolo || pt.solo);
+        target[(size_t) k] = audible ? juce::jlimit (0.f, 2.f, pt.gain) : 0.f;
+        const float d = juce::jlimit (0.5f, 100.f, pt.density);
+        ptStep[(size_t) k] = pt.on ? (double) d / sr : 0.0;
+        const float ov = d * juce::jlimit (1.f, 2000.f, pt.sizeMs) * 0.001f;
+        srcNorm[(size_t) k] = 1.f / std::sqrt (juce::jmax (1.f, ov * 0.5f));
+        if (pt.on && ! ptWasOn[(size_t) k]) ptPhase[(size_t) k] = ptThreshold[(size_t) k];   // nouveau point : premier grain tout de suite
+        ptWasOn[(size_t) k] = pt.on;
+    }
+    target[(size_t) maxPoints] = anySolo ? 0.f : juce::jlimit (0.f, 1.f, p.cloud);
     const double step = (double) density / sr;
     const float* inL = in[0];
     const float* inR = numIn > 1 ? in[1] : in[0];
@@ -210,24 +249,47 @@ void GrainEngine::process (const float* const* in, int numIn, float* outL, float
         while (phase >= threshold)
         {
             phase -= threshold;
-            spawn (p);
+            if (target[(size_t) maxPoints] > 0.f) spawn (p, maxPoints);   // nuage coupe : pas de grains inutiles
             threshold = 1.0 + (double) jitter * 0.9 * (rng.nextDouble() * 2.0 - 1.0);
         }
+        // horloges des points (meme jitter que le nuage)
+        for (int k = 0; k < maxPoints; ++k)
+        {
+            if (ptStep[(size_t) k] <= 0.0) continue;
+            auto& ph = ptPhase[(size_t) k];
+            ph += ptStep[(size_t) k];
+            while (ph >= ptThreshold[(size_t) k])
+            {
+                ph -= ptThreshold[(size_t) k];
+                if (target[(size_t) k] > 0.f) spawn (p, k);
+                ptThreshold[(size_t) k] = 1.0 + (double) jitter * 0.9 * (rng.nextDouble() * 2.0 - 1.0);
+            }
+        }
+        for (int k = 0; k <= maxPoints; ++k)
+            srcGain[(size_t) k] += (target[(size_t) k] - srcGain[(size_t) k]) * gainSmooth;
 
         float l = 0.f, r = 0.f;
-        for (auto& g : grains)
+        for (int a = 0; a < numAct;)
         {
-            if (! g.active) continue;
+            auto& g = grains[(size_t) activeList[(size_t) a]];
             const float ph = (float) g.age * (float) windowSize / (float) g.length;
             const int wi0 = (int) ph;
             const float wf = ph - (float) wi0;
             float w = g.window[wi0] + wf * (g.window[juce::jmin (wi0 + 1, windowSize)] - g.window[wi0]);
             const int edge = juce::jmin (g.age, g.length - 1 - g.age);
             if (edge < g.fade) w *= (float) juce::jmax (0, edge) / (float) g.fade;
+            w *= srcGain[(size_t) g.src];
             l += w * g.gainL * readHermite (0, g.readPos);
             r += w * g.gainR * readHermite (1, g.readPos);
             g.readPos += g.rate;
-            if (++g.age >= g.length) g.active = false;
+            if (++g.age >= g.length)
+            {   // fin du grain : retour dans la reserve (echange avec le dernier actif)
+                g.active = false;
+                freeList[(size_t) numFree++] = activeList[(size_t) a];
+                activeList[(size_t) a] = activeList[(size_t) --numAct];
+                continue;
+            }
+            ++a;
         }
 
         // filtres du wet (dans la boucle de feedback : les repetitions s'assombrissent / s'amincissent)
@@ -247,8 +309,6 @@ void GrainEngine::process (const float* const* in, int numIn, float* outL, float
         outR[i] = m - s;
     }
 
-    int count = 0;
-    for (auto& g : grains) count += g.active ? 1 : 0;
-    numActive.store (count, std::memory_order_relaxed);
+    numActive.store (numAct, std::memory_order_relaxed);
 }
 }

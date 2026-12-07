@@ -4,7 +4,7 @@
 namespace
 {
     // version du format des parametres (pour les futures migrations de presets)
-    constexpr int stateVersion = 2;
+    constexpr int stateVersion = 3;   // 3 : points de grains (0.3.0)
 
     // saisie au clavier : "1,5" = 1.5 ; "2.5k" = 2500
     double parseNumber (const juce::String& text)
@@ -34,6 +34,10 @@ DdimProcessor::DdimProcessor()
     pSpread = raw ("spread");     pWidth = raw ("width");
     pFeedback = raw ("feedback"); pLowCut = raw ("lowCut");
     pHighCut = raw ("highCut");
+    pCloud = raw ("cloud");
+    for (int k = 0; k < ddim::maxPoints; ++k)
+        for (int f = 0; f < ddim::numPtFields; ++f)
+            pPoint[(size_t) k][(size_t) f] = raw (ddim::pointParamId (k, (ddim::PtField) f).toRawUTF8());
     presets.load (presets.getFactoryNames()[0]);   // INIT
     undo.clearUndoHistory();
 }
@@ -97,12 +101,41 @@ juce::AudioProcessorValueTreeState::ParameterLayout DdimProcessor::createLayout(
     addF ("feedback", "Feedback", lin (0.f, 95.f, 0.1f), 0.f, pc);
     addF ("lowCut",   "Low Cut",  range (20.f, 2000.f, 150.f), 20.f, hz);
     addF ("highCut",  "High Cut", range (200.f, 20000.f, 3000.f), 20000.f, hz);
+
+    // ---- points (0.3.0) : version 2 des identifiants, ajoutes apres les anciens (ordre des parametres conserve)
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "cloud", 2 }, "Cloud", lin (0.f, 100.f, 0.1f), 100.f,
+                                                  Attr().withStringFromValueFunction (pc).withValueFromStringFunction (parse)));
+    for (int k = 0; k < ddim::maxPoints; ++k)
+        for (int fi = 0; fi < ddim::numPtFields; ++fi)
+        {
+            const auto f = (ddim::PtField) fi;
+            const ParameterID pid { ddim::pointParamId (k, f), 2 };
+            const auto name = ddim::pointParamName (k, f);
+            if (f == ddim::PtField::on || f == ddim::PtField::mute || f == ddim::PtField::solo)
+            {
+                l.add (std::make_unique<AudioParameterBool> (pid, name, ddim::pointDefault (f) > 0.5f));
+                continue;
+            }
+            auto toText = [this, f] (float v, int)
+            {
+                if (f == ddim::PtField::pitch && pPitchMode != nullptr && pPitchStep != nullptr)
+                    v = ddim::quantizePitch (v, (int) pPitchMode->load(), pPitchStep->load());
+                return ddim::pointValueText (f, v);
+            };
+            l.add (std::make_unique<AudioParameterFloat> (pid, name, ddim::pointRange (f), ddim::pointDefault (f),
+                                                          Attr().withStringFromValueFunction (toText).withValueFromStringFunction (parse)));
+        }
     return l;
 }
 
 float DdimProcessor::effectivePitch() const noexcept
 {
     return ddim::quantizePitch (pPitch->load(), (int) pPitchMode->load(), pPitchStep->load());
+}
+
+float DdimProcessor::effectivePointPitch (int k) const noexcept
+{
+    return ddim::quantizePitch (pPoint[(size_t) k][(size_t) ddim::PtField::pitch]->load(), (int) pPitchMode->load(), pPitchStep->load());
 }
 
 bool DdimProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -149,6 +182,39 @@ void DdimProcessor::readParams (ddim::GrainParams& gp) const noexcept
     gp.feedback = pFeedback->load() * 0.01f;
     gp.lowCutHz = pLowCut->load();
     gp.highCutHz = pHighCut->load();
+    gp.cloud = pCloud->load() * 0.01f;
+    using ddim::PtField;
+    for (int k = 0; k < ddim::maxPoints; ++k)
+    {
+        const auto& pp = pPoint[(size_t) k];
+        auto& d = gp.points[(size_t) k];
+        auto v = [&pp] (PtField f) { return pp[(size_t) f]->load(); };
+        d.on = v (PtField::on) > 0.5f;
+        d.mute = v (PtField::mute) > 0.5f;
+        d.solo = v (PtField::solo) > 0.5f;
+        d.positionMs = v (PtField::pos);
+        d.pitchSemis = effectivePointPitch (k);   // memes paliers que le pitch global
+        d.gain = ddim::mixDbToGain (v (PtField::mix));
+        d.pan = v (PtField::pan) * 0.01f;
+        d.sizeMs = v (PtField::size);
+        d.density = v (PtField::dens);
+        d.reverse = v (PtField::rev) * 0.01f;
+    }
+}
+
+void DdimProcessor::completeState (juce::ValueTree& vt) const
+{
+    // un etat sans un parametre (session 0.2.0 : pas de points) garderait la valeur actuelle de ce parametre ;
+    // on ajoute explicitement la valeur par defaut pour retrouver exactement le son d'origine
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            if (! vt.getChildWithProperty ("id", rp->getParameterID()).isValid())
+            {
+                juce::ValueTree c ("PARAM");
+                c.setProperty ("id", rp->getParameterID(), nullptr);
+                c.setProperty ("value", rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
+                vt.appendChild (c, nullptr);
+            }
 }
 
 void DdimProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -256,7 +322,9 @@ void DdimProcessor::selectSlot (int slot)
     if (abState[(size_t) abSlot].isValid())
     {
         undo.beginNewTransaction ("slot");
-        apvts.replaceState (abState[(size_t) abSlot].createCopy());
+        auto st = abState[(size_t) abSlot].createCopy();
+        completeState (st);
+        apvts.replaceState (st);
         presets.restoreName();
     }
 }
@@ -275,6 +343,7 @@ void DdimProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("stateVersion", stateVersion, nullptr);
     state.setProperty ("uiPage", uiPage.load(), nullptr);
     state.setProperty ("preset", presets.getCurrent(), nullptr);
+    state.setProperty ("pointSet", pointSetName, nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, dest);
 }
@@ -285,7 +354,9 @@ void DdimProcessor::setStateInformation (const void* data, int size)
         if (xml->hasTagName (apvts.state.getType()))
         {
             auto vt = juce::ValueTree::fromXml (*xml);
-            uiPage = juce::jlimit (0, 3, (int) vt.getProperty ("uiPage", 0));
+            uiPage = juce::jlimit (0, 4, (int) vt.getProperty ("uiPage", 0));
+            pointSetName = vt.getProperty ("pointSet", "vide").toString();
+            completeState (vt);
             apvts.replaceState (vt);
             presets.restoreName();
             undo.clearUndoHistory();

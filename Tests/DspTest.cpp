@@ -4,6 +4,7 @@
 #include "../Source/PluginEditor.h"
 #include <iostream>
 #include <chrono>
+#include <set>
 
 namespace
 {
@@ -656,13 +657,272 @@ int main (int argc, char** argv)
                "session : le nom du preset et ses valeurs reviennent a la reouverture");
     }
 
+    // ======================= points de grains (0.3.0) =======================
+    auto setPt = [] (DdimProcessor& p, int k, ddim::PtField f, float v) { ddim::writeField (p.apvts, k, f, v); };
+    auto onePoint = [&] (DdimProcessor& p, int k, float pos, float pitch, float mix = 0.f)
+    {
+        auto d = ddim::defaultPoint(); d.on = true; d.pos = pos; d.pitch = pitch; d.mix = mix; d.size = 100.f; d.dens = 20.f;
+        ddim::writePoint (p.apvts, k, d);
+    };
+    auto dry = [&] (DdimProcessor& p)
+    {   // reglages deterministes : pas d'aleatoire de position, de pan ni de pitch
+        setParam (p, "mix", 100.f); setParam (p, "jitter", 0.f); setParam (p, "spray", 0.f);
+        setParam (p, "spread", 0.f); setParam (p, "pitchRandom", 0.f);
+    };
+    auto goertzel = [] (const std::vector<float>& x, size_t from, double f, double sr)
+    {
+        const double w = juce::MathConstants<double>::twoPi * f / sr, c = 2.0 * std::cos (w);
+        double s1 = 0, s2 = 0;
+        for (size_t i = from; i < x.size(); ++i) { const double s0 = x[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+        return std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2) / (double) (x.size() - from);
+    };
+
+    // 22. identifiants : 16 points x 10 reglages + cloud, uniques (y compris les numeros VST3 / AU derives des ids)
+    {
+        DdimProcessor p;
+        juce::StringArray ids, names;
+        std::set<int> hashes;
+        bool autom = true;
+        for (auto* prm : p.getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (prm))
+            {
+                ids.add (rp->getParameterID());
+                names.add (rp->getName (64));
+                hashes.insert (rp->getParameterID().hashCode() & 0x7fffffff);
+                if (rp->getParameterID().startsWith ("p") && rp->getParameterID().contains ("_")) autom = autom && rp->isAutomatable();
+            }
+        juce::StringArray u = ids; u.removeDuplicates (false);
+        juce::StringArray un = names; un.removeDuplicates (false);
+        std::cout << "  info  " << ids.size() << " parametres (" << ddim::maxPoints * ddim::numPtFields << " pour les points)" << std::endl;
+        check (ids.size() == 22 + ddim::maxPoints * ddim::numPtFields, "nombre de parametres : 22 + 16 x 10");
+        check (u.size() == ids.size() && un.size() == names.size() && (int) hashes.size() == ids.size(), "identifiants, noms et numeros hote (hash) tous uniques");
+        check (ids.contains ("p16_solo") && names.contains ("Point 16 Solo") && autom, "points automatisables, noms lisibles (Point 16 Solo)");
+        check (ids.indexOf ("highCut") < ids.indexOf ("cloud") && ids.indexOf ("input") == 0, "ordre des anciens parametres conserve (points ajoutes a la fin)");
+    }
+
+    // 23. session 0.2.0 (sans points ni cloud) : ouverte dans une instance ou des points jouaient -> meme son qu'avant
+    {
+        DdimProcessor ref; dry (ref);
+        juce::MemoryBlock mbRef; ref.getStateInformation (mbRef);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (mbRef.getData(), (int) mbRef.getSize());
+        for (int i = xml->getNumChildElements(); --i >= 0;)
+        {
+            const auto id = xml->getChildElement (i)->getStringAttribute ("id");
+            if (id == "cloud" || (id.startsWith ("p") && id.contains ("_"))) xml->removeChildElement (xml->getChildElement (i), true);
+        }
+        xml->setAttribute ("stateVersion", 2); xml->removeAttribute ("pointSet");
+        juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary (*xml, old);
+        DdimProcessor q;
+        onePoint (q, 0, 500.f, 7.f); onePoint (q, 5, 900.f, -12.f); setParam (q, "cloud", 0.f);
+        q.setStateInformation (old.getData(), (int) old.getSize());
+        const bool off = ddim::countActive (q.apvts) == 0 && std::abs (q.apvts.getRawParameterValue ("cloud")->load() - 100.f) < 0.01f;
+        const auto a = run (ref, 48000.0, 2, 2, 512, 1.0, sine (220.0));
+        const auto b = run (q, 48000.0, 2, 2, 512, 1.0, sine (220.0));
+        float diff = 0.f; for (size_t i = 0; i < a.out.size(); ++i) diff = juce::jmax (diff, std::abs (a.out[i] - b.out[i]));
+        check (off, "session 0.2.0 : points eteints et cloud a 100 % meme si l'instance avait des points");
+        check (diff == 0.f, "session 0.2.0 : son identique echantillon par echantillon (ecart " + juce::String (diff) + ")");
+    }
+
+    // 24. un point joue a son pitch ; son mix est exact ; mute et solo
+    {
+        DdimProcessor p; dry (p); setParam (p, "cloud", 0.f);
+        onePoint (p, 3, 300.f, 7.f);
+        const auto r = run (p, 48000.0, 2, 2, 512, 1.5, sine (440.0));
+        const double tgt = goertzel (r.out, 24000, 440.0 * std::pow (2.0, 7.0 / 12.0), 48000.0), src = goertzel (r.out, 24000, 440.0, 48000.0);
+        std::cout << "  info  point +7 st : energie a 659 Hz / 440 Hz = " << tgt / juce::jmax (1.0e-12, src) << std::endl;
+        check (r.finite && tgt > 10.0 * src, "un point a +7 st sort a 659 Hz (cloud a 0 : rien d'autre)");
+
+        DdimProcessor a; dry (a); setParam (a, "cloud", 0.f); onePoint (a, 0, 300.f, 0.f, 0.f);
+        DdimProcessor b; dry (b); setParam (b, "cloud", 0.f); onePoint (b, 0, 300.f, 0.f, -12.f);
+        const auto ra = run (a, 48000.0, 2, 2, 512, 1.0, sine (300.0)), rb = run (b, 48000.0, 2, 2, 512, 1.0, sine (300.0));
+        const float ratio = rms (rb.out, 12000) / juce::jmax (1.0e-9f, rms (ra.out, 12000));
+        check (std::abs (ratio - juce::Decibels::decibelsToGain (-12.f)) < 0.01f, "mix d'un point : -12 dB mesures (rapport " + juce::String (ratio, 4) + ")");
+
+        setPt (a, 0, ddim::PtField::mute, 1.f);
+        const auto rm = run (a, 48000.0, 2, 2, 512, 0.5, sine (300.0), -1.f, 0.05);
+        float late = 0.f; for (size_t i = 4800; i < rm.out.size(); ++i) late = juce::jmax (late, std::abs (rm.out[i]));
+        check (late < 1.0e-4f, "mute : le point se tait");
+
+        DdimProcessor s; dry (s); setParam (s, "cloud", 100.f);
+        onePoint (s, 1, 300.f, 12.f); onePoint (s, 2, 300.f, -12.f);
+        setPt (s, 1, ddim::PtField::solo, 1.f);
+        const auto rs = run (s, 48000.0, 2, 2, 512, 1.5, sine (440.0));
+        const double e880 = goertzel (rs.out, 24000, 880.0, 48000.0), e440 = goertzel (rs.out, 24000, 440.0, 48000.0), e220 = goertzel (rs.out, 24000, 220.0, 48000.0);
+        check (e880 > 10.0 * e440 && e880 > 10.0 * e220, "solo : seul le point en solo s'entend (ni nuage ni autre point)");
+
+        // le pitch d'un point suit les paliers globaux
+        setParam (p, "pitchMode", 2.f);   // octave
+        setPt (p, 3, ddim::PtField::pitch, 7.f);
+        check (p.effectivePointPitch (3) == 12.f, "paliers : un point a +7 en mode octave joue +12");
+    }
+
+    // 25. 16 points + nuage a fond : reserve, stabilite et charge processeur
+    {
+        DdimProcessor p; setParam (p, "mix", 100.f); setParam (p, "density", 400.f); setParam (p, "size", 2000.f);
+        for (int k = 0; k < ddim::maxPoints; ++k)
+        {
+            auto d = ddim::defaultPoint(); d.on = true; d.pos = 100.f + 240.f * (float) k; d.pitch = (float) (k - 8) * 3.f;
+            d.dens = 100.f; d.size = 2000.f; d.mix = 0.f; d.rev = k % 3 == 0 ? 100.f : 0.f;
+            ddim::writePoint (p.apvts, k, d);
+        }
+        const auto r = run (p, 48000.0, 2, 2, 256, 10.0, sine (220.0));
+        const int active = p.engine.activeGrains();
+        const double rt = r.seconds / 10.0 * 100.0;
+        std::cout << "  info  pire cas (16 points + nuage, reserve pleine) : " << active << " grains, calcul = " << rt << " % du temps reel, crete " << r.peak << std::endl;
+        check (r.finite && active <= ddim::GrainEngine::maxGrains, "pire cas : sortie finie, reserve de 512 grains jamais depassee");
+        check (rt < 60.0, "pire cas : calcul plus rapide que le temps reel (" + juce::String (rt, 1) + " %)");
+
+    }
+
+    // 26. jeux de points d'usine : chargent, sonnent, restent sous controle
+    {
+        DdimProcessor p; PointsController c (p);
+        setParam (p, "mix", 100.f); setParam (p, "cloud", 0.f);
+        const auto names = p.pointPresets.getFactoryNames();
+        bool ok = names.size() >= 12, audible = true;
+        float worst = 0.f;
+        for (auto& n : names)
+        {
+            std::vector<ddim::PointData> v;
+            ok = ok && c.loadSet (n) && p.pointPresets.get (n, v) && ddim::countActive (p.apvts) == (int) v.size();
+            const auto r = run (p, 48000.0, 2, 2, 512, 2.0, sine (330.0, 0.5f), -1.f, 0.5);
+            ok = ok && r.finite;
+            worst = juce::jmax (worst, r.peak);
+            if (! v.empty()) audible = audible && rms (r.out, 48000) > 0.005f;
+        }
+        std::cout << "  info  " << names.size() << " jeux de points, crete max " << worst << std::endl;
+        check (ok && audible && worst < 2.5f, "jeux de points d'usine : charges, audibles, crete < 2,5");
+        check (names.contains ("gamme pentatonique") && [&] { c.loadSet ("gamme pentatonique"); return ddim::countActive (p.apvts) == 16; }(),
+               "un jeu d'usine utilise les 16 points");
+    }
+
+    // 27. copier / coller : format, entre instances, places insuffisantes, undo
+    {
+        DdimProcessor a, b; PointsController ca (a), cb (b);
+        onePoint (a, 2, 200.f, 4.f, -3.f); onePoint (a, 7, 800.f, -5.f, -9.f); onePoint (a, 11, 1600.f, 12.f, -6.f);
+        setPt (a, 7, ddim::PtField::pan, -40.f); setPt (a, 7, ddim::PtField::rev, 100.f); setPt (a, 11, ddim::PtField::mute, 1.f);
+        ca.setSelection ({ 2, 7, 11 });
+        const bool copied = ca.copySelection();
+        std::vector<ddim::PointData> clip; juce::String err;
+        const bool read = PointsController::readClipboard (clip, err) && clip.size() == 3;
+        // autre instance : coller la selection -> memes points
+        onePoint (b, 0, 3000.f, 0.f);
+        const bool pasted = cb.pasteSelection();
+        bool same = pasted && ddim::countActive (b.apvts) == 4;
+        const int slots[] = { 1, 2, 3 };   // places libres suivantes dans b (0 est pris)
+        const int src[] = { 2, 7, 11 };
+        for (int i = 0; i < 3 && same; ++i) same = ddim::readPoint (b.apvts, slots[i]) == ddim::readPoint (a.apvts, src[i]);
+        check (copied && read && same, "copier la selection -> coller dans une autre instance : 3 points identiques (positions, pitches, reglages)");
+        check (ddim::readPoint (b.apvts, 0).pos == 3000.f, "coller ne modifie pas les points existants");
+
+        // undo : une operation = une etape
+        b.undo.undo();
+        check (ddim::countActive (b.apvts) == 1, "annuler le collage : retour a l'etat precedent");
+        b.undo.redo();
+        check (ddim::countActive (b.apvts) == 4, "retablir le collage");
+
+        // places insuffisantes : rien n'est colle, message explicite
+        for (int k = 0; k < ddim::maxPoints; ++k) if (! cb.isOn (k)) onePoint (b, k, 50.f + (float) k * 100.f, 0.f);
+        setPt (b, 15, ddim::PtField::on, 0.f); setPt (b, 14, ddim::PtField::on, 0.f);   // 2 places pour 3 points
+        const auto before = ddim::readPoint (b.apvts, 0);
+        const bool refused = ! cb.pasteSelection();
+        check (refused && ddim::countActive (b.apvts) == 14 && ! cb.lastOk && cb.lastMessage.contains ("rien") && ddim::readPoint (b.apvts, 0) == before,
+               "pas assez de places : rien n'est colle ni supprime, message : " + cb.lastMessage);
+
+        // coller un point sur le point selectionne
+        a.undo.clearUndoHistory();
+        ca.selectOnly (2); ca.copyPoint();
+        ca.selectOnly (11);
+        ca.pastePoint();
+        check (ddim::readPoint (a.apvts, 11) == ddim::readPoint (a.apvts, 2) && ddim::readPoint (a.apvts, 7).pitch == -5.f,
+               "paste point : le point selectionne recoit tous les reglages, les autres ne bougent pas");
+        a.undo.undo();
+        check (ddim::readPoint (a.apvts, 11).pitch == 12.f, "annuler paste point");
+
+        // dupliquer, reset, supprimer
+        ca.selectOnly (7);
+        ca.duplicate();
+        const int dup = ca.getPrimary();
+        auto d1 = ddim::readPoint (a.apvts, 7), d2 = ddim::readPoint (a.apvts, dup);
+        check (dup >= 0 && dup != 7 && d2.pitch == d1.pitch && d2.mix == d1.mix && d2.pan == d1.pan && std::abs (d2.pos - d1.pos - 80.f) < 0.01f,
+               "dupliquer : meme point, decale de 80 ms");
+        ca.resetSelected();
+        auto r1 = ddim::readPoint (a.apvts, dup);
+        check (r1.on && r1.pos == d2.pos && r1.pitch == d2.pitch && r1.mix == 0.f && r1.pan == 0.f && r1.rev == 0.f, "reset : reglages par defaut, position et pitch gardes");
+        ca.deleteSelected();
+        check (! ca.isOn (dup) && ca.getSelection().isEmpty(), "supprimer le point");
+        a.undo.undo();
+        check (ca.isOn (dup), "annuler la suppression");
+
+        // validation des donnees importees
+        std::vector<ddim::PointData> v;
+        check (! ddim::pointsFromText ("bonjour", v, err), "texte quelconque refuse : " + err);
+        check (! ddim::pointsFromText ("<DDIM_POINTS format=\"ddimensionss-points\" version=\"99\"><POINT pos=\"1\"/></DDIM_POINTS>", v, err), "version future refusee : " + err);
+        const bool clamped = ddim::pointsFromText ("<DDIM_POINTS format=\"ddimensionss-points\" version=\"1\"><POINT pos=\"99999\" pitch=\"nan\" mix=\"40\" dens=\"-3\"/></DDIM_POINTS>", v, err)
+                             && v.size() == 1 && v[0].pos == 4000.f && v[0].pitch == 0.f && v[0].mix == 6.f && v[0].dens == 0.5f && v[0].on;
+        check (clamped, "valeurs hors limites ramenees dans les plages, valeur invalide -> defaut");
+        juce::String many = "<DDIM_POINTS format=\"ddimensionss-points\" version=\"1\">";
+        for (int i = 0; i < 17; ++i) many += "<POINT/>";
+        check (! ddim::pointsFromText (many + "</DDIM_POINTS>", v, err), "plus de 16 points refuse");
+    }
+
+    // 28. points dans les presets .ddim, la session et les slots A / B ; jeux de points utilisateur
+    {
+        DdimProcessor p; PointsController c (p);
+        const juce::String name = "zz pts " + juce::String (juce::Random::getSystemRandom().nextInt (1000000));
+        onePoint (p, 4, 640.f, 7.f, -4.f); setParam (p, "cloud", 35.f);
+        const auto ref = ddim::readPoint (p.apvts, 4);
+        p.presets.save (name);
+        p.presets.load ("init");
+        const bool cleared = ddim::countActive (p.apvts) == 0 && p.apvts.getRawParameterValue ("cloud")->load() == 100.f;
+        p.presets.load (name);
+        check (cleared && ddim::readPoint (p.apvts, 4) == ref && p.apvts.getRawParameterValue ("cloud")->load() == 35.f, "preset .ddim : points et cloud sauves et recharges");
+        p.presets.remove (name);
+        juce::MemoryBlock mb; p.getStateInformation (mb);
+        DdimProcessor q; q.setStateInformation (mb.getData(), (int) mb.getSize());
+        check (ddim::readPoint (q.apvts, 4) == ref, "session : les points reviennent a la reouverture");
+        p.selectSlot (1); c.deleteAll(); p.selectSlot (0);
+        check (ddim::readPoint (p.apvts, 4) == ref, "slots A / B : chaque slot garde ses points");
+        p.selectSlot (1);
+        check (ddim::countActive (p.apvts) == 0, "slot B : sans points");
+        p.selectSlot (0);
+        const bool saved = c.saveSet (name);
+        c.deleteAll();
+        const bool loaded = c.loadSet (name) && ddim::readPoint (p.apvts, 0) == ref;   // un jeu se recharge a partir du point 1
+        check (saved && loaded && p.pointPresets.getUserNames().contains (name), "jeu de points utilisateur : enregistre et recharge");
+        check (p.pointPresets.remove (name) && ! p.pointPresets.getUserNames().contains (name), "jeu de points utilisateur : supprime");
+    }
+
+    // 29. hasard : jeux de points et point seul, musicaux et sous controle
+    {
+        DdimProcessor p; PointsController c (p);
+        setParam (p, "mix", 100.f);
+        bool ok = true; float worst = 0.f;
+        for (int i = 0; i < 20 && ok; ++i)
+        {
+            c.randomizePoints();
+            const int n = ddim::countActive (p.apvts);
+            ok = n >= 3 && n <= 6;
+            c.selectAll(); c.randomizeSelected();
+            for (int k = 0; k < ddim::maxPoints; ++k)
+                if (c.isOn (k)) { const auto d = ddim::readPoint (p.apvts, k); ok = ok && std::abs (d.pitch - std::round (d.pitch)) < 1.0e-4f && d.mix <= -2.f; }
+            const auto r = run (p, 48000.0, 2, 2, 512, 2.0, sine (330.0, 0.5f), -1.f, 0.5);
+            ok = ok && r.finite && rms (r.out, 48000) > 0.005f;
+            worst = juce::jmax (worst, r.peak);
+        }
+        check (ok && worst < 2.5f, "random points / random point : 20 tirages musicaux, audibles, crete max " + juce::String (worst, 2));
+    }
+
     // 13. l'interface s'ouvre et se dessine ; option : capture PNG apres 1 s de son (les grains sont reels)
     {
         DdimProcessor p;
-        if (argc > 2) p.uiPage = juce::jlimit (0, 3, juce::String (argv[2]).getIntValue());
+        if (argc > 2) p.uiPage = juce::jlimit (0, DdimEditor::numPages - 1, juce::String (argv[2]).getIntValue());
         setParam (p, "mix", 100.f);
         setParam (p, "spray", 300.f);
+        if (argc > 2) { PointsController c (p); c.loadSet ("sus2 aerien"); }
         std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        if (argc > 2 && p.uiPage == 4)
+            if (auto* de = dynamic_cast<DdimEditor*> (ed.get())) de->points().setSelection ({ 1, 2 });
         check (ed != nullptr && ed->getWidth() > 0 && ed->getHeight() > 0, "interface creee");
         if (argc <= 1)
         {
@@ -675,11 +935,20 @@ int main (int argc, char** argv)
                 de->randomize();
                 const auto r = run (p, 48000.0, 2, 2, 512, 2.5, sine (330.0, 0.5f), -1.f, 0.5);
                 ok = r.finite && r.peak < 2.5f && rms (r.out, 24000) > 0.005f;
+                if (! ok) std::cout << "  info  tirage " << k << " : fini " << r.finite << " crete " << r.peak << " rms " << rms (r.out, 24000) << std::endl;
                 worst = juce::jmax (worst, r.peak);
             }
             check (ok, "random : 25 tirages finis, audibles, crete max " + juce::String (worst, 2));
             for (int pg = 0; pg < DdimEditor::numPages; ++pg) de->setPage (pg);
-            check (p.uiPage == DdimEditor::numPages - 1, "les 4 pages s'ouvrent");
+            check (p.uiPage == DdimEditor::numPages - 1, "les 5 pages s'ouvrent");
+            // edition a la souris : la vue et l'inspecteur suivent le point
+            auto& gv = de->getGrainView();
+            const int k = de->points().addPoint (gv.posFromX (gv.plotArea().getCentreX()), gv.pitchFromY (gv.plotArea().getY() + 10.f));
+            const auto d = ddim::readPoint (p.apvts, k);
+            const auto sc = gv.pointToScreen (d.pos, p.effectivePointPitch (k));
+            check (k == 0 && gv.hitPoint (sc) == 0 && std::abs (d.pos - 2000.f) < 30.f && d.pitch == std::round (d.pitch),
+                   "vue des grains : double-clic -> point au bon endroit, pitch cale, retrouve sous la souris");
+            check (de->points().getPrimary() == 0, "le point ajoute est selectionne (inspecteur)");
         }
         if (argc > 1)
         {

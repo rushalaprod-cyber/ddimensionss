@@ -4,6 +4,7 @@
 #include "dsp/GrainEngine.h"
 #include "dsp/PitchSteps.h"
 #include "PresetManager.h"
+#include "Points.h"
 
 // ddimensionss : entree -> moteur granulaire (wet : grains, filtres, feedback, largeur) -> mix avec le dry -> sortie.
 // Bypass doux (20 ms), undo / redo, presets, 4 slots de comparaison (A B C D).
@@ -21,6 +22,8 @@ class DdimProcessor : public juce::AudioProcessor
     std::atomic<float>* pSpread = nullptr;  std::atomic<float>* pWidth = nullptr;
     std::atomic<float>* pFeedback = nullptr; std::atomic<float>* pLowCut = nullptr;
     std::atomic<float>* pHighCut = nullptr;
+    std::atomic<float>* pCloud = nullptr;
+    std::array<std::array<std::atomic<float>*, ddim::numPtFields>, ddim::maxPoints> pPoint {};
 
 public:
     DdimProcessor();
@@ -68,6 +71,13 @@ public:
     // pitch reellement joue (apres paliers), lu par l'interface et par le texte du parametre
     float effectivePitch() const noexcept;
 
+    // ---- points : une operation = une etape d'annulation (thread de l'interface)
+    void beginPointEdit (const juce::String& name) { apvts.copyState(); undo.beginNewTransaction (name); }   // ce qui precede reste dans l'etape d'avant
+    void endPointEdit() { apvts.copyState(); }   // range tout de suite les valeurs dans l'etape en cours
+    ddim::PointPresets pointPresets;
+    juce::String pointSetName { "vide" };      // dernier jeu de points charge (affichage)
+    float effectivePointPitch (int point) const noexcept;
+
     // page de l'interface, sauvee avec l'etat
     std::atomic<int> uiPage { 0 };
 
@@ -83,6 +93,7 @@ public:
 
 private:
     void readParams (ddim::GrainParams&) const noexcept;
+    void completeState (juce::ValueTree&) const;   // parametres absents (sessions 0.2.0) -> valeur par defaut
 
     juce::SmoothedValue<float> inGain, outGain, mix, bypassMix;
 

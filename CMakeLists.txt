@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
 endif()
 
-project(ddimensionss VERSION 0.2.0)
+project(ddimensionss VERSION 0.3.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,9 +52,11 @@ set(DDIM_SOURCES
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/PresetManager.cpp
+    Source/Points.cpp
     Source/FactoryPresets.cpp
     Source/ui/Venom.cpp
     Source/ui/Views.cpp
+    Source/ui/PointsUI.cpp
     Source/ui/PresetBrowser.cpp
     Source/dsp/GrainEngine.cpp)
 
