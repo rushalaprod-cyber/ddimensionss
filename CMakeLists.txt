@@ -94,8 +94,8 @@ if(DDIM_TESTS)
         target_compile_options(ddimensionssTest PRIVATE /utf-8)
         # Le test crée ~40 processeurs (~80 Ko chacun) comme variables locales de main ;
         # MSVC les place tous dans la même pile (1 Mo par défaut) -> dépassement de pile
-        # (0xC00000FD) avant même le premier affichage. 8 Mo comme sous macOS / Linux.
-        target_link_options(ddimensionssTest PRIVATE /STACK:8388608)
+        # (0xC00000FD) avant même le premier affichage. 64 Mo (8 Mo ne suffisent plus depuis les tests des points, 0.3.0).
+        target_link_options(ddimensionssTest PRIVATE /STACK:67108864)
     endif()
     target_link_libraries(ddimensionssTest PRIVATE
         ddimensionssAssets eco_skin
